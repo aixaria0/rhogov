@@ -10,8 +10,29 @@ QuantumOS off-chain ratifies a proposed group charter; RhoGov records the **exac
 
 - The canonical payload is QuantumOS `success-charter/1`, built by the existing `success-charter.ts` implementation, with `charterHash = SHA-256(canonical JSON of content)`; `charterHash` and top-level `signatures` are excluded from that digest.
 - The stable Issue/4 id is `success-charter-<64-lowercase-hex-hash>`.
-- `Issue.title` is `qos/success-charter/1:` followed by `encodeURIComponent(canonicalJson(the exact signed artifact))`. This stores the *whole* payload and signer set, not only a hash or an external URL.
-- `Issue.gid` is the exact QuantumOS group id; `mode` = `approval`, `options` = `["approve","reject"]`. Only one `open` call is made after checking that the id is absent.
+The immutable Issue/4 title uses `qos/charter-ref/1:` plus URI-encoded canonical JSON.
+It binds the charter content hash, sorted signer public keys, a SHA-256 URN for
+the exact signed file, a digest of the sorted Group/4 voter addresses and the
+rule. The opening sends every address as an Issue/4 voter. Reject guest rolls,
+any logged roll edit (including before the first ballot), and digest drift.
+Group/4 and Issue/4 are separate contracts. An opening-block membership
+comparison is still needed to rule out a concurrent change.
+
+The browser keeps the signed file under its URN in local storage before
+submission. A different browser needs a copy from the group. The reference
+alone proves neither availability nor authorization. A matching local copy
+is reported as `hash-verified`. Missing bytes are reported as `unavailable`.
+Older full-title proposals require separate inspection and block a new
+submission under the same id.
+
+One explicit choice per voter counts toward turnout. Strictly more than half
+the frozen roll must cast approve, reject or abstain. Below that threshold the
+audit reports `no-quorum`. The current interpretation includes abstention weight
+in cast weight. Approval requires strictly more than half that weight and a
+matching native winner. A diagnostic never changes the chain-facing status.
+A common deadline and a pinned settlement and native tally are outstanding.
+
+- `Issue.gid` is the exact QuantumOS group id; `mode` = `approval`, `options` = `["approve","reject","abstain"]`. Only one `open` call is made after checking that the id is absent.
 - `Issue/4 open` is idempotent **by id only**, not by title: an `already` answer is insufficient. Every retry first reads the immutable record and checks title bytes, hash, group and options. A mismatch is a blocking conflict.
 - A submitted deploy whose fate is unknown **must not** be resent automatically. Query the same id until it is visible or resolve the uncertainty explicitly.
 
@@ -29,7 +50,7 @@ QuantumOS off-chain ratifies a proposed group charter; RhoGov records the **exac
 |---|---|---|
 | No Issue/4 record | `unknown` | No on-chain record independently found; not permission to auto-resubmit |
 | Record open or locked, title/hash valid | `pending` | Exact signed artifact has a proposal record |
-| Record closed, opener claims success | `unknown` | Native tally and council policy have not been independently verified |
+| Record closed, opener claims success | `pending` | Native tally and council policy have not been independently verified |
 | Validated independent native tally + policy approval | `approved` **future gate** | Not inferred by this implementation |
 | Validated independent native tally + policy rejection | `rejected` **future gate** | Not inferred by this implementation |
 
@@ -54,7 +75,10 @@ Reserve "signed" for the verified secp256k1 wallet authorization and on-chain de
 
 ## Independent ballot evidence audit (read-only)
 
-`Gov.successCharterBallotAudit(groupId, charterHash)` fetches the actual Issue/4 and Group/4 records, validates the exact canonical artifact, and independently counts the published approval/rejection ballots. It rejects malformed or multi-choice ballots, votes outside the frozen electorate, duplicate or unrecognized voter entries, guest participation without an explicit policy, and roll changes after voting begins. The returned counts are **evidence**, not a council policy verdict. In particular, the current Group/4 policy (`open`/`invite`) does not encode council quorum, weighting, abstention, or independent tally finality. Therefore even an internally consistent closed majority remains `unknown` in `successCharterStatus` until a separately reviewed council policy and finality witness are specified. This is intentional fail-closed behavior.
+The ballot audit reads the committed Issue/4 electorate. At quorum it compares
+the published ballots with the native standing query and checks the weighted
+majority. These reads can observe a moving tip. Keep the proposal pending
+until independent opening and settlement evidence is available.
 
 ## Policy simulation (non-authoritative)
 

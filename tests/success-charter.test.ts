@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { opening } from "../src/chain/charter-policy.js";
 import { proposalId, parseCharterTitle, encodeCharterTitle, readCharterIssue,
          verifyCharterSignatures, type ExportedCharter } from "../src/chain/success-charter";
 import { revAddressOf } from "../src/chain/keys";
@@ -23,10 +24,11 @@ const group=[{addr:revAddressOf(toHex(key)),role:"admin"}];
 assert.doesNotThrow(()=>verifyCharterSignatures(charter,group));
 assert.throws(()=>verifyCharterSignatures(charter,[{...group[0],addr:"wrong"}]));
 assert.throws(()=>verifyCharterSignatures({...charter,signatures:[]},group));
-const item={id:vector.proposalId,gid:charter.group.id,title,status:"open",mode:"approval",options:["approve","reject"]};
+const plan = opening(charter, group.map(m => m.addr));
+const item={id:vector.proposalId,gid:charter.group.id,...plan,status:"open",mode:"approval",guests:[],rollLog:[]};
 assert.equal(readCharterIssue(item,charter.group.id,charter.charterHash).status,"pending");
-assert.equal(readCharterIssue({...item,status:"closed"},charter.group.id,charter.charterHash).status,"unknown");
-assert.throws(()=>readCharterIssue({...item,title:title.replace("g-291-fixture","g-mismatch")},charter.group.id,charter.charterHash));
+assert.equal(readCharterIssue({...item,status:"closed"},charter.group.id,charter.charterHash).status,"pending");
+assert.throws(()=>readCharterIssue({...item,title:item.title+"x"},charter.group.id,charter.charterHash));
 assert.throws(()=>readCharterIssue({...item,gid:"another"},charter.group.id,charter.charterHash));
 console.log("PASS: RhoGov success-charter Issue/4 adapter, shared vector and tamper controls");
 
@@ -40,12 +42,12 @@ assert.equal(trustBoundary.CHARTER_AUTHORIZATION_TRUST.pollRatification, "not-in
 
 // Native ballot audit must not promote an opener's result to ratification.
 const {auditCharterBallots}=await import("../src/chain/success-charter");
-const baseAudit:{status:string;mode:string;options:string[];voters:string[];guests:string[];ballots:Record<string,string[]>;rollLog:{seq:number;voters:number;ballotsBefore:number}[]}={status:"closed",mode:"approval",options:["approve","reject"],
+const baseAudit:{status:string;mode:string;options:string[];voters:string[];guests:string[];ballots:Record<string,string[]>;rollLog:{seq:number;voters:number;ballotsBefore:number}[]}={status:"closed",mode:"approval",options:["approve","reject","abstain"],
  voters:["wallet-a","wallet-b"],guests:[],ballots:{"wallet-a":["approve"],"wallet-b":["reject"]},rollLog:[]};
 const audited=auditCharterBallots(baseAudit,["wallet-a","wallet-b"]);
 assert.deepEqual({ok:audited.ok,yes:audited.yes,no:audited.no},{ok:true,yes:1,no:1});
 assert.equal(readCharterIssue({...item,status:"closed"},
- charter.group.id,charter.charterHash).status,"unknown");
+ charter.group.id,charter.charterHash).status,"pending");
 for(const changed of [
  {...baseAudit,ballots:{"outsider":["approve"]}},
  {...baseAudit,ballots:{"wallet-a":["approve","reject"]}},
@@ -60,7 +62,7 @@ const {simulateCharterPolicy}=await import("../src/chain/success-charter");
 const policy={quorumNumerator:2,quorumDenominator:3,approvalNumerator:1,approvalDenominator:2};
 const three={...baseAudit,voters:["a","b","c"],ballots:{a:["approve"],b:["approve"]}};
 const threeAudit=auditCharterBallots(three,["a","b","c"]);
-assert.equal(threeAudit.abstained,1);
+assert.equal(threeAudit.absent,1);
 assert.equal(simulateCharterPolicy(threeAudit,policy).verdict,"approve");
 assert.equal(simulateCharterPolicy({...threeAudit,cast:1},policy).verdict,"inconclusive");
 assert.equal(simulateCharterPolicy(audited,policy).verdict,"reject");
@@ -112,3 +114,6 @@ for(const c of negatives.cases) {
   assert.throws(()=>encodeCharterTitle(bad),/personal-state field/);
 }
 console.log("PASS: shared rehashed and wallet-authorized private-field vectors rejected");
+import * as policyModule from "../src/chain/charter-policy.js";
+import {checkPolicy} from "../contract/check-charter-policy.mjs";
+checkPolicy(policyModule, charter);

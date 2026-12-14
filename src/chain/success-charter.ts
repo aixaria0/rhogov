@@ -1,6 +1,7 @@
 // #291 — map QuantumOS success-charter/1 into RhoGov Issue/4 without a new
-// consensus contract. Exact artifact in immutable title; id = SHA-256 content.
+// consensus contract. Only an immutable reference goes on chain.
 // No "closed => approved" shortcut: Issue/4's result is an opener's claim.
+import { inspectReference, OPTIONS, checkLocalCopy } from "./charter-policy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { blake2b } from "@noble/hashes/blake2.js";
@@ -118,6 +119,7 @@ export interface CharterBallotAudit {
   eligible: number;
   cast: number;
   abstained: number;
+  absent: number;
   reasons: string[];
 }
 export function auditCharterBallots(issue: {
@@ -130,7 +132,7 @@ export function auditCharterBallots(issue: {
   const members=new Set(groupMembers);
   const roll=new Set(voters);
   if (issue.status!=="closed") reasons.push("issue not closed");
-  if (issue.mode!=="approval" || canonical(issue.options)!==canonical(["approve","reject"]))
+  if (issue.mode!=="approval" || canonical(issue.options)!==canonical(OPTIONS))
     reasons.push("invalid approval options");
   if (roll.size!==voters.length || voters.some(v=>!v || !members.has(v)))
     reasons.push("voter roll has duplicates or is not a subset of the current group");
@@ -139,21 +141,21 @@ export function auditCharterBallots(issue: {
   if (roll.size!==members.size || [...members].some(v=>!roll.has(v)))
     reasons.push("frozen roll differs from current group; historical membership proof required");
   if ((issue.guests || []).length) reasons.push("guest electorate requires separate policy review");
-  if ((issue.rollLog || []).some(e=>e.ballotsBefore>0))
-    reasons.push("electorate changed after ballots were cast");
-  let yes=0,no=0;
+  if ((issue.rollLog || []).length)
+    reasons.push("electorate changed after opening");
+  let yes=0,no=0,abstained=0;
   for (const [v, choices] of Object.entries(issue.ballots || {})) {
     if (!roll.has(v)) reasons.push("ballot from voter outside frozen roll");
     if (!Array.isArray(choices) || choices.length!==1 ||
-        (choices[0]!=="approve" && choices[0]!=="reject")) {
+        !OPTIONS.includes(choices[0])) {
       reasons.push("malformed or ambiguous ballot"); continue;
     }
-    if (choices[0]==="approve") yes++; else no++;
+    if (choices[0]==="approve") yes++; else if (choices[0]==="reject") no++; else abstained++;
   }
-  if (yes+no===0) reasons.push("no valid ballots");
+  if (!voters.length) reasons.push("empty electorate");
   return {ok:reasons.length===0,yes,no,eligible:voters.length,
-          cast:Object.keys(issue.ballots || {}).length,
-          abstained:Math.max(0,voters.length-Object.keys(issue.ballots || {}).length),reasons};
+          cast:yes+no+abstained, abstained,
+          absent:Math.max(0,voters.length-yes-no-abstained),reasons};
 }
 export interface CharterPolicySimulation {
   verdict:"approve"|"reject"|"inconclusive";
@@ -177,7 +179,7 @@ export function simulateCharterPolicy(
   const quorumMet=audit.cast>=requiredTurnout;
   const reasons=[...audit.reasons];
   if (!quorumMet) reasons.push("quorum not met");
-  const total=audit.yes+audit.no;
+  const total=audit.cast;
   let verdict:CharterPolicySimulation["verdict"]="inconclusive";
   if (audit.ok && quorumMet && total>0) {
     const passed=BigInt(audit.yes)*BigInt(policy.approvalDenominator)>
@@ -243,23 +245,18 @@ export interface CharterStatus {
   status: "pending" | "approved" | "rejected" | "unknown";
   proposalId:string;
   storedHash?:string;
+  locator?:string;
+  artifact?:string;
   phase?:string;
   reason?:string;
 }
-export function readCharterIssue(issue: {id:string;gid:string;title:string;status:string;mode:string;options:string[]}|null,
-                                 groupId: string, expectedHash: string): CharterStatus {
-  const id=proposalId(expectedHash);
+export function readCharterIssue(issue: {id:string;gid:string;title:string;status:string;mode:string;
+  options:string[]; voters:string[]; guests:string[]; rollLog:unknown[]}|null,
+  groupId: string, expectedHash: string): CharterStatus {
+  const id = proposalId(expectedHash);
   if (!issue) return {status:"unknown", proposalId:id, reason:"not found"};
-  if (issue.id!==id || issue.gid!==groupId || issue.mode!=="approval"
-      || canonical(issue.options)!==canonical(["approve","reject"]))
-    throw new Error("CHAIN_PROPOSAL_METADATA_MISMATCH");
-  const c=parseCharterTitle(issue.title);
-  if (c.group.id!==groupId || c.charterHash!==expectedHash) throw new Error("CHAIN_CONTENT_HASH_MISMATCH");
-  if (issue.status==="open" || issue.status==="locked")
-    return {status:"pending",proposalId:id,storedHash:c.charterHash,phase:issue.status};
-  // RhoGov's on-chain Issue/4 only stores ballots and the opener's proposed
-  // result. To call a charter 'approved/rejected' the *separate native tally*
-  // and the council ratification must be audited. No shortcut here.
-  return {status:"unknown",proposalId:id,storedHash:c.charterHash,phase:issue.status,
-          reason:"closed without independently verified multi-stakeholder tally"};
+  if (issue.id !== id) throw new Error("CHAIN_PROPOSAL_METADATA_MISMATCH");
+  const ref = inspectReference(issue, groupId, expectedHash);
+  return {status:"pending", proposalId:id, storedHash:expectedHash, locator:ref.locator, artifact:checkLocalCopy(issue, ref),
+    phase:issue.status, reason:"awaiting verified settlement and tally"};
 }
