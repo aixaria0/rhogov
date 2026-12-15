@@ -746,8 +746,8 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
 
       {!i.consent && facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
 
-      <div class="section"><Deliberation i={i} args={args} open={args?.status === "open" && args.gid === i.gid && (i.consent ? i.consent.freezeArgs === false || (i.consent.freezeArgs === true && i.consent.closed) : !closed)} /></div>
-      <CouncilConsentPanel issue={i} canStart={facilitator && !closed} canFreeze={!!args && args.status === "open" && args.by === i.by && args.gid === i.gid && (!args.sealed || args.sealed.closed)} />
+      <div class="section"><Deliberation i={i} args={args} open={args?.status === "open" && args.gid === i.gid && (i.consent ? i.consent.policy !== null && (i.consent.freezeArgs === false || (i.consent.freezeArgs === true && i.consent.closed)) : !closed)} /></div>
+      <CouncilConsentPanel key={i.id} issue={i} canStart={facilitator && !closed} canFreeze={!!args && args.status === "open" && args.by === i.by && args.gid === i.gid && (!args.sealed || args.sealed.closed)} />
 
       {!i.consent && !closed && (ph.phase === "vote" || ph.phase === "decided") && (
         <div class="section card">

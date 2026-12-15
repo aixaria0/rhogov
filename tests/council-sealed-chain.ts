@@ -160,6 +160,8 @@ console.log("PASS: voluntary exit removes live delegations, survives rejoin, and
 
 assert.ok(await alice.supportsCouncilConsent());
 assert.ok(await alice.supportsConsentArgsPolicy());
+assert.ok(await alice.supportsConsentPolicy());
+assert.ok(await alice.supportsConsentCombinedPolicy());
 // Observe the actual production client budget without overriding it.
 // The previous split run already established failure at 1M and progress
 // at 2M. No synthetic budget or automatic resubmission in this fixture.
@@ -261,3 +263,55 @@ assert.equal(resolved.consent?.freezeArgs,false);
 assert.deepEqual(resolved.consent?.argsAt,atOpen);
 assert.equal((await alice.issue(openBoard))?.status,"open");
 console.log("PASS: native consent records preserve objections across closure, distinguish silence and abstention, and do not grant personal commitments");
+
+const openIssue = "fixture.consent.open-policy";
+const policy = {version:"consent-policy/1",rollPolicy:"open",reobject:true,freezeArgs:true} as const;
+const combinedBoard = openIssue + ".args";
+await alice.openIssue(combinedBoard,"council-fixture","Combined arguments","args",["Before combined"],[a,b,c]);
+await alice.openIssue(openIssue,"council-fixture","Open policy","approval",["Option A"],[a]);
+await assert.rejects(bob.startCouncilConsentCombined(openIssue,0,60,policy),/consent needs/);
+await alice.startCouncilConsentCombined(openIssue,0,60,policy);
+const opened = (await alice.issue(openIssue))!.consent!;
+assert.deepEqual(opened.policy,policy);
+assert.deepEqual(opened.openingRoll,[a]);
+assert.deepEqual(opened.roll,[a]);
+assert.equal(opened.freezeArgs,true);
+assert.equal(opened.argsAt?.count,1);
+assert.match(opened.argsAt?.hash ?? "",/^[a-f0-9]{64}$/);
+assert.equal((await alice.issue(combinedBoard))?.status,"locked");
+await assert.rejects(bob.addOption(combinedBoard,"While locked"),/arguments are frozen by consent/i);
+await assert.rejects(bob.enrollCouncilConsent(openIssue,b),/unauthorized|capacity/);
+await assert.rejects(bob.respondCouncilConsent(openIssue,"object","before admission"),/ineligible/);
+await alice.enrollCouncilConsent(openIssue,b);
+await assert.rejects(alice.enrollCouncilConsent(openIssue,b),/unauthorized|capacity/);
+await assert.rejects(alice.setRoll(openIssue,[b]),/frozen for consent/i);
+await bob.respondCouncilConsent(openIssue,"abstain","");
+await bob.respondCouncilConsent(openIssue,"object","First concern");
+await bob.respondCouncilConsent(openIssue,"resolve","Resolved");
+await bob.respondCouncilConsent(openIssue,"object","New concern");
+await assert.rejects(bob.respondCouncilConsent(openIssue,"object","Overwrite"),/invalid consent response/);
+const before = (await alice.issue(openIssue))!;
+assert.deepEqual(before.voters,[a]);
+assert.deepEqual(before.consent!.openingRoll,[a]);
+assert.deepEqual([...before.consent!.roll].sort(),[a,b].sort());
+assert.equal(before.consent!.rollHistory?.length,1);
+assert.deepEqual(before.consent!.rollHistory?.map(({author,kind,member,seq})=>({author,kind,member,seq})),[{author:a,kind:"enroll",member:b,seq:1}]);
+assert.deepEqual(before.consent!.history.map(x=>x.kind),["abstain","object","resolve","object"]);
+assert.equal(before.consent!.standing[b],"New concern");
+await untilHeight(before.consent!.until);
+await carol.finishCouncilConsent(openIssue);
+const after = (await alice.issue(openIssue))!.consent!;
+assert.equal(after.outcome,"objection-outstanding");
+assert.equal(after.responded,1);
+assert.equal(after.eligible,2);
+assert.deepEqual(after.policy,policy);
+assert.deepEqual(after.openingRoll,before.consent!.openingRoll);
+assert.deepEqual(after.rollHistory,before.consent!.rollHistory);
+assert.deepEqual(after.history,before.consent!.history);
+assert.deepEqual(after.argsAt,opened.argsAt);
+assert.equal((await alice.issue(combinedBoard))?.status,"open");
+await bob.addOption(combinedBoard,"After combined finish");
+assert.deepEqual((await alice.issue(combinedBoard))?.publicOptions,["Before combined","After combined finish"]);
+assert.deepEqual((await alice.issue(openIssue))?.consent?.argsAt,opened.argsAt);
+await assert.rejects(alice.enrollCouncilConsent(openIssue,c),/unauthorized|closed|capacity/);
+console.log("PASS: combined typed client preserves explicit policy, admission, re-objection, snapshot and matching lock release at native closure");

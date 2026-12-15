@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { consentStatus, argumentTiming } from "../src/chain/council-consent";
+import { consentStatus, readConsentPolicy, readCombinedConsentPolicy, argumentTiming } from "../src/chain/council-consent";
 import { toIssue } from "../src/chain/gov";
 import { channelText, installCouncilIssueProgram } from "../src/chain/rgov-core.js";
 test("closed consent preserves reasons, abstention and silence independently of commitment", () => {
@@ -28,6 +28,32 @@ test("installer exposes consent without replacing approval", () => {
   assert.match(source, /"safe-enough-to-try"/);
 });
 
+test("versioned policy and effective electorate survive decoding; unknown is not legacy", () => {
+  const policy = {version:"consent-policy/1",rollPolicy:"open",reobject:true};
+  const consent = {
+    proposal:"A",until:20,roll:{a:true,b:true},openingRoll:{a:true},
+    policy,rollHistory:[{author:"a",kind:"enroll",member:"b",height:5,seq:1}],
+    history:[{author:"b",kind:"object",reason:"one",height:6},{author:"b",kind:"resolve",reason:"ok",height:7},{author:"b",kind:"object",reason:"two",height:8}],
+    responses:{b:"object"},standing:{b:"two"},closed:true,outcome:"objection-outstanding",responded:1,eligible:2
+  };
+  const project = (c: typeof consent) => toIssue("decision",{by:"a",status:"closed",mode:"approval",voters:{a:true},consent:c})!.consent!;
+  const r = project(consent);
+  assert.deepEqual(r.policy,policy);
+  assert.deepEqual(r.openingRoll,["a"]);
+  assert.deepEqual(r.roll,["a","b"]);
+  assert.deepEqual(r.rollHistory,consent.rollHistory);
+  assert.equal(r.responded,1);
+  assert.equal(r.eligible,2);
+  assert.equal(consentStatus(r,"b"),"object");
+  assert.equal(consentStatus(r,"c"),"outside-roll");
+  assert.equal(project({...consent,policy:{...policy,version:"future"}}).policy,null);
+  const {policy: omitted,...legacy} = consent;
+  assert.equal(toIssue("legacy",{consent:legacy})!.consent!.policy,undefined);
+  assert.equal(readConsentPolicy({...policy,extra:true}),null);
+  assert.equal(readConsentPolicy({...policy,reobject:"true"}),null);
+  assert.equal(readConsentPolicy({...policy,rollPolicy:"unknown"}),null);
+});
+
 test("snapshot metadata and native index timing survive client projection", () => {
   const base = { proposal:"A",until:20,roll:{a:true},history:[],responses:{},standing:{},closed:false,outcome:"pending" };
   const argsAt = { boardId:"decision.args",status:"recorded",count:1,hash:"ab".repeat(32),opener:"a",codec:"rhogov-args-at/1" };
@@ -42,4 +68,15 @@ test("snapshot metadata and native index timing survive client projection", () =
   assert.equal(argumentTiming(legacy,"decision.args",1),"unknown");
   const invalid=toIssue("decision",{consent:{...base,argsAt:{...argsAt,hash:"broken"}}})!.consent!;
   assert.equal(invalid.argsAt,undefined);
+});
+
+test("combined policy projection rejects unknown fields and mismatched lock flag", () => {
+  const policy = {version:"consent-policy/1",rollPolicy:"open",reobject:true,freezeArgs:true};
+  const base = {proposal:"A",until:20,roll:{a:true},history:[],responses:{},standing:{},closed:false,outcome:"pending"};
+  assert.deepEqual(readCombinedConsentPolicy(policy),policy);
+  assert.equal(readCombinedConsentPolicy({...policy,extra:true}),null);
+  assert.equal(readCombinedConsentPolicy({...policy,freezeArgs:"true"}),null);
+  assert.deepEqual(toIssue("d",{consent:{...base,policy,freezeArgs:true}})!.consent!.policy,policy);
+  assert.equal(toIssue("d",{consent:{...base,policy,freezeArgs:false}})!.consent!.policy,null);
+  assert.equal(toIssue("d",{consent:{...base,policy}})!.consent!.policy,null);
 });
