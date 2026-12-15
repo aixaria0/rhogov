@@ -162,27 +162,38 @@ assert.ok(await alice.supportsCouncilConsent());
 assert.ok(await alice.supportsConsentArgsPolicy());
 assert.ok(await alice.supportsConsentPolicy());
 assert.ok(await alice.supportsConsentCombinedPolicy());
-// Observe the actual production client budget without overriding it.
-// The previous split run already established failure at 1M and progress
-// at 2M. No synthetic budget or automatic resubmission in this fixture.
+// Two independent disposable-node runs: the required client budget and a
+// diagnostic-only 3M budget. Never retry a failed deploy or change production
+// signing defaults. Both runs execute the same fixture and assertions.
+const diagnostic = process.env.RHOGOV_DIAGNOSTIC_PHLO ?? "0";
+assert.ok(diagnostic === "0" || diagnostic === "3000000", "unexpected diagnostic budget");
+const diagnosticLimit = diagnostic === "3000000" ? 3_000_000 : undefined;
+console.log("ISSUE_BUDGET_MODE", JSON.stringify({client:2_000_000,diagnostic:diagnosticLimit ?? null}));
 for (const client of [alice,bob,carol]) {
   const original = client.node.deploy.bind(client.node);
   client.node.deploy = async (term, key, opts = {}) => {
     let signature: string | undefined;
     const clientLimit = opts.phloLimit ?? 1_000_000;
-    assert.equal(clientLimit,2_000_000,"snapshot-capable Issue/5 write budget");
-    const out = await original(term,key,{...opts,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+    assert.equal(clientLimit,2_000_000,"combined Issue/5 production write budget");
+    const signedLimit = diagnosticLimit ?? clientLimit;
+    let out;
+    try {
+      out = await original(term,key,{...opts,phloLimit:signedLimit,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+    } catch (error) {
+      console.log("ISSUE_DEPLOY_FAILED", JSON.stringify({clientLimit,signedLimit,diagnostic:!!diagnosticLimit,signature:signature ?? null,error:String(error)}));
+      throw error;
+    }
     if (signature) {
       const st = await (await fetch(node+"/api/v1/deploy-status/"+signature)).json();
       const ok = st.ProcessedWithSuccess ?? st.processedWithSuccess;
       const hash = ok?.block?.blockHash;
-      assert.match(hash ?? "",/^[0-9a-f]{64}$/i);
+      assert.match(hash ?? "",/^[a-f0-9]{64}$/i);
       const block = await (await fetch(node+"/api/block/"+hash)).json();
       const deploy = block.deploys?.find((d: {sig: string})=>d.sig===signature);
       assert.ok(deploy,"missing exact deploy cost in block");
-      assert.equal(deploy.phloLimit,clientLimit);
-      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= clientLimit);
-      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,block:hash,signature}));
+      assert.equal(deploy.phloLimit,signedLimit);
+      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= signedLimit);
+      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,signedLimit,diagnostic:!!diagnosticLimit,block:hash,signature}));
     }
     return out;
   };
@@ -286,7 +297,18 @@ await alice.enrollCouncilConsent(openIssue,b);
 await assert.rejects(alice.enrollCouncilConsent(openIssue,b),/unauthorized|capacity/);
 await assert.rejects(alice.setRoll(openIssue,[b]),/frozen for consent/i);
 await bob.respondCouncilConsent(openIssue,"abstain","");
-await bob.respondCouncilConsent(openIssue,"object","First concern");
+// Regression: if this exact write fails, prove the board and decision
+// are unchanged, then propagate the failure. No retry or accepted failure.
+const beforeFirstConcern = await alice.issue(openIssue);
+const boardBeforeFirstConcern = await alice.issue(combinedBoard);
+try {
+  await bob.respondCouncilConsent(openIssue,"object","First concern");
+} catch (error) {
+  assert.deepEqual(await alice.issue(openIssue),beforeFirstConcern);
+  assert.deepEqual(await alice.issue(combinedBoard),boardBeforeFirstConcern);
+  console.log("PASS: failed first objection leaves decision and board unchanged (write still failed)");
+  throw error;
+}
 await bob.respondCouncilConsent(openIssue,"resolve","Resolved");
 await bob.respondCouncilConsent(openIssue,"object","New concern");
 await assert.rejects(bob.respondCouncilConsent(openIssue,"object","Overwrite"),/invalid consent response/);
