@@ -162,25 +162,21 @@ assert.ok(await alice.supportsCouncilConsent());
 assert.ok(await alice.supportsConsentArgsPolicy());
 assert.ok(await alice.supportsConsentPolicy());
 assert.ok(await alice.supportsConsentCombinedPolicy());
-// Two independent disposable-node runs: the required client budget and a
-// diagnostic-only 3M budget. Never retry a failed deploy or change production
-// signing defaults. Both runs execute the same fixture and assertions.
-const diagnostic = process.env.RHOGOV_DIAGNOSTIC_PHLO ?? "0";
-assert.ok(diagnostic === "0" || diagnostic === "3000000", "unexpected diagnostic budget");
-const diagnosticLimit = diagnostic === "3000000" ? 3_000_000 : undefined;
-console.log("ISSUE_BUDGET_MODE", JSON.stringify({client:2_000_000,diagnostic:diagnosticLimit ?? null}));
+// Exercise the actual client-selected budget. The prior independent 2M/3M
+// experiment is retained in CI history; this run must not override signing.
+console.log("ISSUE_BUDGET_MODE", JSON.stringify({client:3_000_000,diagnostic:null}));
 for (const client of [alice,bob,carol]) {
   const original = client.node.deploy.bind(client.node);
   client.node.deploy = async (term, key, opts = {}) => {
     let signature: string | undefined;
     const clientLimit = opts.phloLimit ?? 1_000_000;
-    assert.equal(clientLimit,2_000_000,"combined Issue/5 production write budget");
-    const signedLimit = diagnosticLimit ?? clientLimit;
+    assert.equal(clientLimit,3_000_000,"combined Issue/5 client write budget");
+    const signedLimit = clientLimit;
     let out;
     try {
-      out = await original(term,key,{...opts,phloLimit:signedLimit,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+      out = await original(term,key,{...opts,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
     } catch (error) {
-      console.log("ISSUE_DEPLOY_FAILED", JSON.stringify({clientLimit,signedLimit,diagnostic:!!diagnosticLimit,signature:signature ?? null,error:String(error)}));
+      console.log("ISSUE_DEPLOY_FAILED", JSON.stringify({clientLimit,signedLimit,diagnostic:false,signature:signature ?? null,error:String(error)}));
       throw error;
     }
     if (signature) {
@@ -193,7 +189,7 @@ for (const client of [alice,bob,carol]) {
       assert.ok(deploy,"missing exact deploy cost in block");
       assert.equal(deploy.phloLimit,signedLimit);
       assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= signedLimit);
-      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,signedLimit,diagnostic:!!diagnosticLimit,block:hash,signature}));
+      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,signedLimit,diagnostic:false,block:hash,signature}));
     }
     return out;
   };

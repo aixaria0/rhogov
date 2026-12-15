@@ -9,15 +9,6 @@ on:
       - '.github/workflows/council-consent.yml'
 jobs:
   native:
-    name: ${{ matrix.check }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - check: native
-            diagnostic: "0"
-          - check: native-diagnostic-3m
-            diagnostic: "3000000"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,10 +32,8 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:40403/status && exit 0; sleep 2; done
           cat rnode.log; exit 1
       - run: node --import tsx tests/council-sealed-chain.ts
-        env:
-          RHOGOV_DIAGNOSTIC_PHLO: ${{ matrix.diagnostic }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: consent-native-log-${{ matrix.check }}
+          name: consent-native-log
           path: rnode.log

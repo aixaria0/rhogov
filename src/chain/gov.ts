@@ -480,10 +480,16 @@ export class Gov {
     if (!key) throw new GovError("Set up your identity first (Account).");
     const term = forDeploy(core.writeProgram(uri, "self", verb, args));
     await gate(term, onTick);
-    // Select the resource budget before signing. The policy-capable Issue/5
-    // shares a growing state cell across all ordinary single-issue writes.
-    const extended = uri === this.c.issue && (verb === "consent" || await this.supportsConsentPolicy() || await this.supportsConsentArgsPolicy());
-    return check(await this.node.deploy(term, key, extended ? { onTick, phloLimit: 2_000_000 } : { onTick }));
+    // Combined Issue/5 shares a growing state cell across all single writes.
+    // Native CI reproduced exhaustion at 2M and completed the same fixture
+    // at 3M. Select by capability BEFORE signing, never by automatic retry.
+    // This is a candidate budget, not a worst-case resource guarantee.
+    let phloLimit: number | undefined;
+    if (uri === this.c.issue) {
+      if (await this.supportsConsentCombinedPolicy()) phloLimit = 3_000_000;
+      else if (verb === "consent" || await this.supportsConsentPolicy() || await this.supportsConsentArgsPolicy()) phloLimit = 2_000_000;
+    }
+    return check(await this.node.deploy(term, key, phloLimit === undefined ? { onTick } : { onTick, phloLimit }));
   }
 
   /** The exact rholang a write would sign — shown to the user before signing. */

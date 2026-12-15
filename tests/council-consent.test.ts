@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { consentStatus, readConsentPolicy, readCombinedConsentPolicy, argumentTiming } from "../src/chain/council-consent";
-import { toIssue } from "../src/chain/gov";
+import { Gov, toIssue } from "../src/chain/gov";
 import { channelText, installCouncilIssueProgram } from "../src/chain/rgov-core.js";
 test("closed consent preserves reasons, abstention and silence independently of commitment", () => {
   const reason = 'Risk: 10% "rollback"';
@@ -79,4 +79,21 @@ test("combined policy projection rejects unknown fields and mismatched lock flag
   assert.deepEqual(toIssue("d",{consent:{...base,policy,freezeArgs:true}})!.consent!.policy,policy);
   assert.equal(toIssue("d",{consent:{...base,policy,freezeArgs:false}})!.consent!.policy,null);
   assert.equal(toIssue("d",{consent:{...base,policy}})!.consent!.policy,null);
+});
+
+test("single-write budget is capability scoped, selected before signing, without retry", async () => {
+  for (const [cap, expected] of [["consentCombinedPolicySupported",3_000_000],["consentPolicySupported",2_000_000],["consentArgsPolicySupported",2_000_000],["legacy",1_000_000]] as const) {
+    const g = new Gov({name:"fixture",node:"http://127.0.0.1:40403",issue:"rho:id:issue",group:"rho:id:group",inbox:"rho:id:inbox"},()=>"fixture-key");
+    const budgets: number[] = [];
+    g.node.explore = async term => [cap !== "legacy" && term.includes('"' + cap + '"')];
+    g.node.deploy = async (_term,_key,opts={}) => { budgets.push(opts.phloLimit ?? 1_000_000); return []; };
+    await g.addOption("decision","Argument");
+    await g.createGroup("group","Group","open");
+    await g.finishCouncilConsent("decision");
+    assert.deepEqual(budgets,[expected,1_000_000,cap === "legacy" ? 2_000_000 : expected]);
+    g.node.deploy = async (_term,_key,opts={}) => { budgets.push(opts.phloLimit ?? 1_000_000); throw new Error("resource exhausted"); };
+    await assert.rejects(g.addOption("decision","Another argument"),/resource exhausted/);
+    assert.equal(budgets.length,4);
+    assert.equal(budgets[3],expected);
+  }
 });
