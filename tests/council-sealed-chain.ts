@@ -40,11 +40,30 @@ assert.deepEqual((await alice.issue(weights))?.ballots, {});
 assert.deepEqual((await alice.issue(args))?.options, []);
 
 async function untilHeight(height: number) {
-  for (let done = 0; done < 100; done++) {
-    if (((await alice.node.status()).latestBlockNumber ?? 0) >= height) return;
+  // Idle loopback blocks are paced at ~2 seconds. The previous 50-second
+  // total bound could expire while the node was still progressing normally.
+  const started = Date.now();
+  let lastProgress = started;
+  let highest = -1;
+  while (true) {
+    const current = (await alice.node.status()).latestBlockNumber;
+    assert.ok(typeof current === "number" && Number.isSafeInteger(current) && current >= 0,
+      "Localnet did not report a valid block height");
+    if (current >= height) {
+      console.log("HEIGHT_REACHED", JSON.stringify({ target: height, current, elapsedMs: Date.now() - started }));
+      return;
+    }
+    if (current > highest) {
+      highest = current;
+      lastProgress = Date.now();
+    }
+    const now = Date.now();
+    assert.ok(now - lastProgress < 20_000,
+      `Localnet stalled: highest=${highest}, target=${height}, no progress for ${now - lastProgress}ms`);
+    assert.ok(now - started < 180_000,
+      `Localnet deadline not reached: highest=${highest}, target=${height}, elapsed=${now - started}ms`);
     await delay(500);
   }
-  assert.fail("Localnet stopped progressing");
 }
 const wr = (await alice.issue(weights))!.sealed!, ar = (await alice.issue(args))!.sealed!;
 await untilHeight(ar.commitUntil);
@@ -141,19 +160,16 @@ console.log("PASS: voluntary exit removes live delegations, survives rejoin, and
 
 assert.ok(await alice.supportsCouncilConsent());
 assert.ok(await alice.supportsConsentArgsPolicy());
-// Run the same fixture on separate fresh CI nodes at the actual client budget
-// and at a diagnostic 2M budget. Never retry a charged deploy or treat the
-// diagnostic run as proof that the production budget is sufficient.
-const budgetMode = process.env.COUNCIL_BUDGET_MODE ?? "client";
-assert.ok(budgetMode === "client" || budgetMode === "diagnostic");
-console.log("COUNCIL_BUDGET_MODE", budgetMode);
+// Observe the actual production client budget without overriding it.
+// The previous split run already established failure at 1M and progress
+// at 2M. No synthetic budget or automatic resubmission in this fixture.
 for (const client of [alice,bob,carol]) {
   const original = client.node.deploy.bind(client.node);
   client.node.deploy = async (term, key, opts = {}) => {
     let signature: string | undefined;
     const clientLimit = opts.phloLimit ?? 1_000_000;
-    const executionLimit = budgetMode === "diagnostic" ? 2_000_000 : clientLimit;
-    const out = await original(term,key,{...opts,phloLimit:executionLimit,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+    assert.equal(clientLimit,2_000_000,"snapshot-capable Issue/5 write budget");
+    const out = await original(term,key,{...opts,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
     if (signature) {
       const st = await (await fetch(node+"/api/v1/deploy-status/"+signature)).json();
       const ok = st.ProcessedWithSuccess ?? st.processedWithSuccess;
@@ -162,9 +178,9 @@ for (const client of [alice,bob,carol]) {
       const block = await (await fetch(node+"/api/block/"+hash)).json();
       const deploy = block.deploys?.find((d: {sig: string})=>d.sig===signature);
       assert.ok(deploy,"missing exact deploy cost in block");
-      assert.equal(deploy.phloLimit,executionLimit);
-      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= executionLimit);
-      console.log("ISSUE_COST",JSON.stringify({budgetMode,result:out[0],cost:deploy.cost,clientLimit,measurementLimit:deploy.phloLimit,exceedsClientLimit:deploy.cost>clientLimit,block:hash,signature}));
+      assert.equal(deploy.phloLimit,clientLimit);
+      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= clientLimit);
+      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,block:hash,signature}));
     }
     return out;
   };

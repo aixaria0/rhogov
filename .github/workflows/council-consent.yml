@@ -9,15 +9,6 @@ on:
       - '.github/workflows/council-consent.yml'
 jobs:
   native:
-    name: ${{ matrix.check }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - check: native
-            budget: client
-          - check: native-diagnostic
-            budget: diagnostic
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,10 +32,8 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:40403/status && exit 0; sleep 2; done
           cat rnode.log; exit 1
       - run: node --import tsx tests/council-sealed-chain.ts
-        env:
-          COUNCIL_BUDGET_MODE: ${{ matrix.budget }}
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: consent-native-log-${{ matrix.budget }}
+          name: consent-native-log
           path: rnode.log
