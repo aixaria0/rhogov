@@ -1,4 +1,4 @@
-// VENDORED from rhovision-org/quantum-os@44195f8 packages/browser/src/rgov-core.js — do not edit here;
+// VENDORED from rhovision-org/quantum-os@bb1d477 packages/browser/src/rgov-core.js — do not edit here;
 // change it upstream and re-copy (scripts/sync-rgov-core.sh). Design: quantum-os RGov_Core.md.
 // rgov-core.js — the three governance contracts: Inbox, Group, Issue.
 //
@@ -1372,7 +1372,29 @@ const COUNCIL_DISPATCH = String.raw`        ["commitment", [iid /\ String, op, a
             i => {
               new answer in {
                 councilConsent!(me, iid, op, args, i, *answer) |
-                for (@(updated, result) <- answer) { state!(s.set(iid, updated)) | ownerIdx!(idx) | ret!(result) }
+                for (@(updated, result) <- answer) {
+                  match result {
+                    ("consent-started", _) => {
+                      let @bid <- iid ++ ".args" in {
+                        match s.getOrElse(bid, Nil) {
+                          Nil => { state!(s.set(iid, updated)) | ownerIdx!(idx) | ret!(result) }
+                          board => {
+                            match board.get("mode") == "args" and board.get("gid") == i.get("gid")
+                              and board.get("by") == me and board.get("status") == "open"
+                              and board.getOrElse("sealed", {}).getOrElse("closed", true) == true {
+                              true => {
+                                state!(s.set(iid, updated).set(bid, board.set("status", "closed")
+                                  .set("frozenByConsent", iid))) | ownerIdx!(idx) | ret!(result)
+                              }
+                              false => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "invalid or busy arguments board", iid)) }
+                            }
+                          }
+                        }
+                      }
+                    }
+                    _ => { state!(s.set(iid, updated)) | ownerIdx!(idx) | ret!(result) }
+                  }
+                }
               }
             }
           }
@@ -1380,7 +1402,8 @@ const COUNCIL_DISPATCH = String.raw`        ["commitment", [iid /\ String, op, a
 
 `;
 // Match under the same state join as the mutation, including after closure.
-const ROUND_GUARD = `            {"sealed": {"closed": false, ..._}, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "sealed round active", iid)) }
+const ROUND_GUARD = `            {"frozenByConsent": _, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "arguments frozen by consent", iid)) }
+            {"sealed": {"closed": false, ..._}, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "sealed round active", iid)) }
             {"consent": _, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "consent round frozen", iid)) }
 `;
 
