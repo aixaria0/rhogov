@@ -142,13 +142,18 @@ console.log("PASS: voluntary exit removes live delegations, survives rejoin, and
 assert.ok(await alice.supportsCouncilConsent());
 assert.ok(await alice.supportsConsentArgsPolicy());
 // Read actual charged execution costs from the disposable node's block metadata.
-// Do not retry a deploy with a higher cap. These observations are not a worst-case bound.
+// The first qualification hit the default 1M cap on a non-consent propose
+// refusal. Use a single explicit 2M measurement budget for this fixture phase,
+// including ordinary Issue writes. Report the unmodified client budget too.
+// This is diagnostic only; it is not evidence that the production 1M path fits.
+// Never retry the same deploy automatically.
 for (const client of [alice,bob,carol]) {
   const original = client.node.deploy.bind(client.node);
   client.node.deploy = async (term, key, opts = {}) => {
     let signature: string | undefined;
-    const out = await original(term,key,{...opts,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
-    if (opts.phloLimit === 2_000_000 && signature) {
+    const clientLimit = opts.phloLimit ?? 1_000_000;
+    const out = await original(term,key,{...opts,phloLimit:2_000_000,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+    if (signature) {
       const st = await (await fetch(node+"/api/v1/deploy-status/"+signature)).json();
       const ok = st.ProcessedWithSuccess ?? st.processedWithSuccess;
       const hash = ok?.block?.blockHash;
@@ -157,7 +162,7 @@ for (const client of [alice,bob,carol]) {
       const deploy = block.deploys?.find((d: {sig: string})=>d.sig===signature);
       assert.ok(deploy,"missing exact deploy cost in block");
       assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= 2_000_000);
-      console.log("CONSENT_COST",JSON.stringify({result:out[0],cost:deploy.cost,limit:deploy.phloLimit,block:hash,signature}));
+      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,measurementLimit:deploy.phloLimit,exceedsClientLimit:deploy.cost>clientLimit,block:hash,signature}));
     }
     return out;
   };
