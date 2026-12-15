@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { Gov } from "../src/chain/gov";
+import { Gov, GovError } from "../src/chain/gov";
 import { chamberBallots } from "../src/chain/council";
 import { revAddressOf } from "../src/chain/keys";
 import { sealedDigest } from "../src/chain/sealed-council";
@@ -141,18 +141,19 @@ console.log("PASS: voluntary exit removes live delegations, survives rejoin, and
 
 assert.ok(await alice.supportsCouncilConsent());
 assert.ok(await alice.supportsConsentArgsPolicy());
-// Read actual charged execution costs from the disposable node's block metadata.
-// The first qualification hit the default 1M cap on a non-consent propose
-// refusal. Use a single explicit 2M measurement budget for this fixture phase,
-// including ordinary Issue writes. Report the unmodified client budget too.
-// This is diagnostic only; it is not evidence that the production 1M path fits.
-// Never retry the same deploy automatically.
+// Run the same fixture on separate fresh CI nodes at the actual client budget
+// and at a diagnostic 2M budget. Never retry a charged deploy or treat the
+// diagnostic run as proof that the production budget is sufficient.
+const budgetMode = process.env.COUNCIL_BUDGET_MODE ?? "client";
+assert.ok(budgetMode === "client" || budgetMode === "diagnostic");
+console.log("COUNCIL_BUDGET_MODE", budgetMode);
 for (const client of [alice,bob,carol]) {
   const original = client.node.deploy.bind(client.node);
   client.node.deploy = async (term, key, opts = {}) => {
     let signature: string | undefined;
     const clientLimit = opts.phloLimit ?? 1_000_000;
-    const out = await original(term,key,{...opts,phloLimit:2_000_000,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+    const executionLimit = budgetMode === "diagnostic" ? 2_000_000 : clientLimit;
+    const out = await original(term,key,{...opts,phloLimit:executionLimit,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
     if (signature) {
       const st = await (await fetch(node+"/api/v1/deploy-status/"+signature)).json();
       const ok = st.ProcessedWithSuccess ?? st.processedWithSuccess;
@@ -161,8 +162,9 @@ for (const client of [alice,bob,carol]) {
       const block = await (await fetch(node+"/api/block/"+hash)).json();
       const deploy = block.deploys?.find((d: {sig: string})=>d.sig===signature);
       assert.ok(deploy,"missing exact deploy cost in block");
-      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= 2_000_000);
-      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,measurementLimit:deploy.phloLimit,exceedsClientLimit:deploy.cost>clientLimit,block:hash,signature}));
+      assert.equal(deploy.phloLimit,executionLimit);
+      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= executionLimit);
+      console.log("ISSUE_COST",JSON.stringify({budgetMode,result:out[0],cost:deploy.cost,clientLimit,measurementLimit:deploy.phloLimit,exceedsClientLimit:deploy.cost>clientLimit,block:hash,signature}));
     }
     return out;
   };
@@ -213,7 +215,13 @@ const resolvedIssue = "fixture.consent.resolved";
 await alice.openIssue(resolvedIssue,"council-fixture","Second proposal","approval",["Option A"],[a,b,c]);
 const openBoard = resolvedIssue + ".args";
 await bob.openIssue(openBoard,"council-fixture","Open arguments","args",["Before"],[a,b,c]);
-await assert.rejects(alice.startCouncilConsent(resolvedIssue,0,40,undefined,true),/invalid or busy arguments board/);
+const beforeDeniedDecision = await alice.issue(resolvedIssue);
+const beforeDeniedBoard = await alice.issue(openBoard);
+await assert.rejects(alice.startCouncilConsent(resolvedIssue,0,40,undefined,true),
+  error => error instanceof GovError &&
+    error.message === "Check the arguments board owner, group and status, and finish any active sealed round first.");
+assert.deepEqual(await alice.issue(resolvedIssue),beforeDeniedDecision);
+assert.deepEqual(await alice.issue(openBoard),beforeDeniedBoard);
 await alice.startCouncilConsent(resolvedIssue,0,40);
 const atOpen=(await alice.issue(resolvedIssue))?.consent?.argsAt;
 assert.equal(atOpen?.count,1);
