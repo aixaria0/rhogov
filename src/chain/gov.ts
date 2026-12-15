@@ -450,7 +450,11 @@ export class Gov {
     if (!key) throw new GovError("Set up your identity first (Account).");
     const term = forDeploy(core.writeProgram(uri, "self", verb, args));
     await gate(term, onTick);
-    return check(await this.node.deploy(term, key, { onTick }));
+    // The paired board and consent history share the Issue state cell.
+    // Bound consent writes separately without resubmitting a failed deploy.
+    const opts = uri === this.c.issue && verb === "consent"
+      ? { onTick, phloLimit: 2_000_000 } : { onTick };
+    return check(await this.node.deploy(term, key, opts));
   }
 
   /** The exact rholang a write would sign — shown to the user before signing. */
