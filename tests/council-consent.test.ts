@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { consentStatus } from "../src/chain/council-consent";
 import { toIssue } from "../src/chain/gov";
-import { installCouncilIssueProgram } from "../src/chain/council-workflows-rho.js";
-import { channelText } from "../src/chain/rgov-core.js";
+import { channelText, installCouncilIssueProgram } from "../src/chain/rgov-core.js";
 test("closed consent preserves reasons, abstention and silence independently of commitment", () => {
   const reason = 'Risk: 10% "rollback"';
   const i = toIssue("decision", { by:"a", status:"closed", mode:"approval", voters:{ a:true,b:true,c:true }, consent:{
@@ -21,7 +20,7 @@ test("closed consent preserves reasons, abstention and silence independently of 
 });
 test("installer exposes consent without replacing approval", () => {
   const source = installCouncilIssueProgram();
-  assert.match(source, /Issue\/7/);
+  assert.match(source, /Issue\/5/);
   assert.match(source, /"consentSupported"/);
   assert.match(source, /"cast"/);
   assert.match(source, /"consent record is separate"/);

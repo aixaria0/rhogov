@@ -35,7 +35,7 @@ await bob.sealedRound(weights, "commit", [sealedDigest(weights, r, b, n, estimat
 await bob.sealedRound(args, "commit", [sealedDigest(args, r, b, n, revealText)]);
 await carol.sealedRound(args, "commit", [sealedDigest(args, r, c, n, "An unpublished point")]);
 await carol.sealedRound(args, "withdraw", []);
-await assert.rejects(alice.addOption(args, "Early plaintext"), /voting on this issue is closed/i);
+await assert.rejects(alice.addOption(args, "Early plaintext"), /frozen during the sealed round/i);
 assert.deepEqual((await alice.issue(weights))?.ballots, {});
 assert.deepEqual((await alice.issue(args))?.options, []);
 
@@ -148,10 +148,11 @@ const why = 'No "rollback" evidence; 10% risk';
 await bob.respondCouncilConsent(objectionIssue, "object", why);
 await carol.respondCouncilConsent(objectionIssue, "abstain", "");
 await assert.rejects(alice.respondCouncilConsent(objectionIssue, "withdraw", ""), /invalid consent response/);
-await assert.rejects(alice.proposeTerm(objectionIssue, '{"phase":"decided","winner":"Option A"}'), /consent record is separate/);
-await assert.rejects(alice.cast(objectionIssue, ["Option A"]), /voting on this issue is closed/i);
-await assert.rejects(alice.setRoll(objectionIssue, [a]), /closed/i);
-await assert.rejects(alice.close(objectionIssue), /only the person who opened/i);
+await assert.rejects(alice.proposeTerm(objectionIssue, '{"phase":"decided","winner":"Option A"}'), /frozen for consent/i);
+await assert.rejects(alice.cast(objectionIssue, ["Option A"]), /frozen for consent/i);
+await assert.rejects(alice.setRoll(objectionIssue, [a]), /frozen for consent/i);
+await assert.rejects(alice.close(objectionIssue), /frozen for consent/i);
+await assert.rejects(bob.addOption(objectionIssue, "Late option"), /frozen for consent/i);
 const active = (await alice.issue(objectionIssue))!.consent!;
 assert.equal(active.standing[b],why);
 assert.equal(active.responses[c],"abstain");

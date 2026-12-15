@@ -30,7 +30,7 @@ export function CouncilConsentPanel({ issue, canStart }: { issue: Issue; canStar
     <h2>{r.closed ? "Consent decision of record" : "Reasoned consent"}</h2>
     <p><b>{r.proposal}</b></p>
     <p>{r.outcome === "safe-enough-to-try" ? "Safe enough to try — no standing objection" : r.outcome === "objection-outstanding" ? "Not accepted — objection outstanding" : `Objection window closes at block ${r.until}`}</p>
-    <p class="muted small">Frozen electorate: {r.roll.length}; silent: {r.roll.filter(m => !r.responses[m]).length}. No personal commitments are created by this instrument.</p>
+    <p class="muted small">{r.roll.filter(m => r.responses[m]).length} of {r.roll.length} responded. Abstentions count as responses. Silence is not a vote. No personal commitments are created by this instrument.</p>
     <h3>Outstanding objections</h3>
     {Object.keys(r.standing).length ? Object.entries(r.standing).map(([m, text]) => <p key={m}><Addr addr={m} avatar={false} />: {text}</p>) : <p class="muted">None recorded.</p>}
     <h3>Response history</h3>

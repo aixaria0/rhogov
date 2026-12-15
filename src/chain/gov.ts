@@ -13,8 +13,6 @@
 
 import * as core from "./rgov-core.js";
 import type { CouncilConsent, ConsentResponseKind, ConsentEntry } from "./council-consent";
-import { installCouncilIssueProgram } from "./council-workflows-rho.js";
-import { installGroupExitProgram } from "./group-exit-rho.js";
 import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
@@ -205,6 +203,8 @@ function humanError(parts: string[]): string {
     "not the opener": "Only the person who opened this issue can do that.",
     "last admin": "You're this group's only admin, and others are still in it. Make someone else an admin first (Members & trust), then try again.",
     "not on the roll": "This vote isn't open to you. Ask whoever opened it to add you.",
+    "consent round frozen": "This decision is frozen for consent.",
+    "sealed round active": "This decision is frozen during the sealed round.",
     "not open": "Voting on this issue is closed.",
     closed: "This issue is closed.",
     "invite-only locker": "That inbox only accepts messages from people its owner has invited.",
@@ -810,7 +810,7 @@ export class Gov {
   static async install(nodeUrl: string, key: string, onTick?: (s: string) => void,
     opts: { resume?: string; onSubmitted?: (sig: string) => void } = {}): Promise<{ inbox: string; group: string; issue: string }> {
     const node = new RNode(nodeUrl);
-    const term = forDeploy([core.installInboxProgram(), installGroupExitProgram(), installCouncilIssueProgram()].join("\n|\n"));
+    const term = forDeploy([core.installInboxProgram(), core.installCouncilGroupProgram(), core.installCouncilIssueProgram()].join("\n|\n"));
     onTick?.(opts.resume ? "Looking for the community you started earlier…" : "installing Inbox, Group and Issue…");
     if (!opts.resume) await gate(term, onTick);
     // Measured: each install uses ~390k phlo, so three fit in 2M with room to spare.
