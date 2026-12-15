@@ -12,7 +12,7 @@
 // "fromDeployerId"), so a write can only ever touch the caller's own row.
 
 import * as core from "./rgov-core.js";
-import type { CouncilConsent, ConsentResponseKind, ConsentEntry } from "./council-consent";
+import type { CouncilConsent, ConsentResponseKind, ConsentEntry, ArgumentsSnapshot } from "./council-consent";
 import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
@@ -146,6 +146,8 @@ export interface Issue {
   status: "open" | "locked" | "closed";
   mode: "approval" | "ranked";
   options: string[];
+  /** Native public options, before client-projected sealed reveals. */
+  publicOptions?: string[];
   voters: string[];
   guests: string[];
   ballots: Record<string, string[]>;
@@ -251,6 +253,7 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
   const ballots: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(asMap(i.ballots))) ballots[k] = asList(v as RhoValue).map(String);
   const options = asList(i.options).map(String);
+  const publicOptions = [...options];
   const r = asMap(i.sealed);
   const sealed: SealedRound | undefined = typeof r.nonce === "string" && typeof r.commitUntil === "number" && typeof r.revealUntil === "number"
     ? { nonce: r.nonce, commitUntil: r.commitUntil, revealUntil: r.revealUntil,
@@ -280,9 +283,20 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     if (typeof author === "string" && isResponse(kind) && typeof reason === "string" && Number.isSafeInteger(height))
       history.push({ author, kind, reason: core.channelText.decode(reason), height });
   }
+  const at = asMap(c.argsAt);
+  let argsAt: ArgumentsSnapshot | undefined;
+  if (typeof at.boardId === "string") {
+    if (at.status === "recorded" && Number.isSafeInteger(at.count) && at.count >= 0 &&
+        typeof at.hash === "string" && /^[a-f0-9]{64}$/.test(at.hash) &&
+        typeof at.opener === "string" && at.codec === "rhogov-args-at/1") {
+      argsAt = { boardId: at.boardId, status: "recorded", count: at.count, hash: at.hash, opener: at.opener, codec: at.codec };
+    } else if (at.status === "absent" || at.status === "unpaired" || at.status === "invalid-options") {
+      argsAt = { boardId: at.boardId, status: at.status };
+    }
+  }
   const consent: CouncilConsent | undefined = typeof c.proposal === "string" && Number.isSafeInteger(c.until)
     && (c.outcome === "pending" || c.outcome === "safe-enough-to-try" || c.outcome === "objection-outstanding")
-    ? { proposal: c.proposal, until: c.until, roll: keys(c.roll), history, responses, standing, closed: c.closed === true, outcome: c.outcome } : undefined;
+    ? { proposal: c.proposal, until: c.until, roll: keys(c.roll), history, responses, standing, closed: c.closed === true, outcome: c.outcome, ...(typeof c.freezeArgs === "boolean" ? { freezeArgs: c.freezeArgs } : {}), ...(argsAt ? { argsAt } : {}) } : undefined;
   const commitments: CouncilCommitment[] = [];
   for (const [token, raw] of Object.entries(asMap(i.commitments))) {
     const { index, action, member, executor, status } = asMap(raw as RhoValue);
@@ -298,7 +312,7 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     by: String(i.by ?? ""),
     status: i.status === "closed" ? "closed" : i.status === "locked" ? "locked" : "open",
     mode: i.mode === "ranked" ? "ranked" : "approval",
-    options,
+    options, publicOptions,
     voters: keys(i.voters),
     guests: keys(i.guests),
     ballots,
@@ -620,10 +634,18 @@ export class Gov {
       .then(v => v[0] === true).catch(e => { this.consentFeature = undefined; throw e; }));
   }
 
-  startCouncilConsent(iid: string, index: number, blocks: number, t?: (s: string) => void) {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= 64 || !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100)
-      throw new GovError("Choose a proposal and a window from 1 to 100 blocks.");
-    return this.write(this.c.issue, "consent", [q(iid), q("start"), `[${index}, ${blocks}]`], t);
+  private consentArgsFeature?: Promise<boolean>;
+  supportsConsentArgsPolicy(): Promise<boolean> {
+    return (this.consentArgsFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentArgsPolicySupported"))
+      .then(v => v[0] === true).catch(e => { this.consentArgsFeature = undefined; throw e; }));
+  }
+
+  async startCouncilConsent(iid: string, index: number, blocks: number, t?: (s: string) => void, freezeArgs = false) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 64 || !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100 || typeof freezeArgs !== "boolean")
+      throw new GovError("Choose a proposal, arguments policy and a window from 1 to 100 blocks.");
+    if (!await this.supportsConsentArgsPolicy())
+      throw new GovError("This contract cannot record the arguments policy. No consent was submitted.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), `[${index}, ${blocks}, {"freezeArgs": ${freezeArgs}}]`], t);
   }
 
   respondCouncilConsent(iid: string, op: ConsentResponseKind, reason: string, t?: (s: string) => void) {

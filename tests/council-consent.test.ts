@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { consentStatus } from "../src/chain/council-consent";
+import { consentStatus, argumentTiming } from "../src/chain/council-consent";
 import { toIssue } from "../src/chain/gov";
 import { channelText, installCouncilIssueProgram } from "../src/chain/rgov-core.js";
 test("closed consent preserves reasons, abstention and silence independently of commitment", () => {
@@ -26,4 +26,20 @@ test("installer exposes consent without replacing approval", () => {
   assert.match(source, /"consent record is separate"/);
   assert.match(source, /"objection-outstanding"/);
   assert.match(source, /"safe-enough-to-try"/);
+});
+
+test("snapshot metadata and native index timing survive client projection", () => {
+  const base = { proposal:"A",until:20,roll:{a:true},history:[],responses:{},standing:{},closed:false,outcome:"pending" };
+  const argsAt = { boardId:"decision.args",status:"recorded",count:1,hash:"ab".repeat(32),opener:"a",codec:"rhogov-args-at/1" };
+  const r=toIssue("decision",{consent:{...base,freezeArgs:false,argsAt}})!.consent!;
+  assert.equal(r.freezeArgs,false);
+  assert.deepEqual(r.argsAt,argsAt);
+  assert.equal(argumentTiming(r,"decision.args",0),"opening");
+  assert.equal(argumentTiming(r,"decision.args",1),"later");
+  assert.equal(argumentTiming(r,"other.args",1),"unknown");
+  const legacy=toIssue("decision",{consent:base})!.consent!;
+  assert.equal(legacy.freezeArgs,undefined);
+  assert.equal(argumentTiming(legacy,"decision.args",1),"unknown");
+  const invalid=toIssue("decision",{consent:{...base,argsAt:{...argsAt,hash:"broken"}}})!.consent!;
+  assert.equal(invalid.argsAt,undefined);
 });

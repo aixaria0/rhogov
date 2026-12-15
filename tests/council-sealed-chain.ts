@@ -140,16 +140,39 @@ assert.deepEqual((await alice.issue(args))?.options, [revealText]);
 console.log("PASS: voluntary exit removes live delegations, survives rejoin, and hands off only to a willing successor");
 
 assert.ok(await alice.supportsCouncilConsent());
+assert.ok(await alice.supportsConsentArgsPolicy());
+// Read actual charged execution costs from the disposable node's block metadata.
+// Do not retry a deploy with a higher cap. These observations are not a worst-case bound.
+for (const client of [alice,bob,carol]) {
+  const original = client.node.deploy.bind(client.node);
+  client.node.deploy = async (term, key, opts = {}) => {
+    let signature: string | undefined;
+    const out = await original(term,key,{...opts,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+    if (opts.phloLimit === 2_000_000 && signature) {
+      const st = await (await fetch(node+"/api/v1/deploy-status/"+signature)).json();
+      const ok = st.ProcessedWithSuccess ?? st.processedWithSuccess;
+      const hash = ok?.block?.blockHash;
+      assert.match(hash ?? "",/^[0-9a-f]{64}$/i);
+      const block = await (await fetch(node+"/api/block/"+hash)).json();
+      const deploy = block.deploys?.find((d: {sig: string})=>d.sig===signature);
+      assert.ok(deploy,"missing exact deploy cost in block");
+      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= 2_000_000);
+      console.log("CONSENT_COST",JSON.stringify({result:out[0],cost:deploy.cost,limit:deploy.phloLimit,block:hash,signature}));
+    }
+    return out;
+  };
+}
+
 const objectionIssue = "fixture.consent.objection";
 await alice.openIssue(objectionIssue, "council-fixture", "Consent proposal", "approval", ["Option A", "Option B"], [a,b,c]);
 await assert.rejects(bob.startCouncilConsent(objectionIssue, 0, 30), /consent needs/);
 const board = objectionIssue + ".args";
 await alice.openIssue(board, "council-fixture", "Arguments", "args", [], [a,b,c]);
 await bob.addOption(board, "Early argument");
-await alice.startCouncilConsent(objectionIssue, 0, 30);
+await alice.startCouncilConsent(objectionIssue, 0, 30, undefined, true);
 await assert.rejects(bob.addOption(board, "Late argument"), /arguments are frozen by consent/i);
 const frozenBoard = await alice.issue(board);
-assert.equal(frozenBoard?.status, "closed");
+assert.equal(frozenBoard?.status, "locked");
 assert.deepEqual(frozenBoard?.options, ["Early argument"]);
 const why = 'No "rollback" evidence; 10% risk';
 await bob.respondCouncilConsent(objectionIssue, "object", why);
@@ -161,6 +184,9 @@ await assert.rejects(alice.setRoll(objectionIssue, [a]), /frozen for consent/i);
 await assert.rejects(alice.close(objectionIssue), /frozen for consent/i);
 await assert.rejects(bob.addOption(objectionIssue, "Late option"), /frozen for consent/i);
 const active = (await alice.issue(objectionIssue))!.consent!;
+assert.equal(active.freezeArgs,true);
+assert.equal(active.argsAt?.count,1);
+assert.match(active.argsAt?.hash ?? "",/^[a-f0-9]{64}$/);
 assert.equal(active.standing[b],why);
 assert.equal(active.responses[c],"abstain");
 assert.equal(active.responses[a],undefined);
@@ -171,13 +197,25 @@ assert.equal(blocked.status,"closed");
 assert.equal(blocked.consent?.outcome,"objection-outstanding");
 assert.equal(blocked.consent?.standing[b],why);
 assert.deepEqual(blocked.consent?.history,active.history);
+assert.deepEqual(blocked.consent?.argsAt,active.argsAt);
+assert.equal((await alice.issue(board))?.status,"open");
+await bob.addOption(board,"After finish");
 assert.equal(blocked.commitments,undefined);
 assert.deepEqual(blocked.ballots,{});
 await assert.rejects(bob.respondCouncilConsent(objectionIssue,"withdraw",""),/window closed/);
 
 const resolvedIssue = "fixture.consent.resolved";
 await alice.openIssue(resolvedIssue,"council-fixture","Second proposal","approval",["Option A"],[a,b,c]);
-await alice.startCouncilConsent(resolvedIssue,0,20);
+const openBoard = resolvedIssue + ".args";
+await bob.openIssue(openBoard,"council-fixture","Open arguments","args",["Before"],[a,b,c]);
+await assert.rejects(alice.startCouncilConsent(resolvedIssue,0,40,undefined,true),/invalid or busy arguments board/);
+await alice.startCouncilConsent(resolvedIssue,0,40);
+const atOpen=(await alice.issue(resolvedIssue))?.consent?.argsAt;
+assert.equal(atOpen?.count,1);
+assert.equal(atOpen?.opener,b);
+await carol.addOption(openBoard,"During consent");
+assert.deepEqual((await alice.issue(openBoard))?.publicOptions,["Before","During consent"]);
+assert.deepEqual((await alice.issue(resolvedIssue))?.consent?.argsAt,atOpen);
 await bob.respondCouncilConsent(resolvedIssue,"object","Need a rollback");
 await bob.respondCouncilConsent(resolvedIssue,"resolve","Rollback verified");
 await carol.respondCouncilConsent(resolvedIssue,"object","Need a witness");
@@ -190,4 +228,7 @@ assert.equal(resolved.consent?.outcome,"safe-enough-to-try");
 assert.deepEqual(Object.keys(resolved.consent!.standing),[]);
 assert.deepEqual(resolved.consent?.history.map(x=>x.kind),["object","resolve","object","withdraw"]);
 assert.equal(resolved.commitments,undefined);
+assert.equal(resolved.consent?.freezeArgs,false);
+assert.deepEqual(resolved.consent?.argsAt,atOpen);
+assert.equal((await alice.issue(openBoard))?.status,"open");
 console.log("PASS: native consent records preserve objections across closure, distinguish silence and abstention, and do not grant personal commitments");

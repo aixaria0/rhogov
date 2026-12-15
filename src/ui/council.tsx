@@ -18,6 +18,7 @@ import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, use
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
 import { SealedCouncilControls } from "./sealed-council";
+import { argumentTiming } from "../chain/council-consent";
 import { CouncilConsentPanel } from "./council-consent";
 import { CouncilCommitments } from "./council-commitments";
 
@@ -745,8 +746,8 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
 
       {!i.consent && facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
 
-      <div class="section"><Deliberation i={i} args={args} open={!closed && !i.consent} /></div>
-      <CouncilConsentPanel issue={i} canStart={facilitator && !closed && (!args?.sealed || args.sealed.closed)} />
+      <div class="section"><Deliberation i={i} args={args} open={args?.status === "open" && args.gid === i.gid && (i.consent ? i.consent.freezeArgs === false || (i.consent.freezeArgs === true && i.consent.closed) : !closed)} /></div>
+      <CouncilConsentPanel issue={i} canStart={facilitator && !closed} canFreeze={!!args && args.status === "open" && args.by === i.by && args.gid === i.gid && (!args.sealed || args.sealed.closed)} />
 
       {!i.consent && !closed && (ph.phase === "vote" || ph.phase === "decided") && (
         <div class="section card">
@@ -808,7 +809,10 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
   const [opt, setOpt] = useState(i.options[0] ?? "");
   const [text, setText] = useState("");
   if (!args) return null;
-  const list = args.options.map(decodeArg).filter((x): x is NonNullable<ReturnType<typeof decodeArg>> => !!x);
+  const list = args.options.flatMap((raw, index) => {
+    const decoded = decodeArg(raw);
+    return decoded ? [{ ...decoded, timing: args.gid === i.gid && index < (args.publicOptions?.length ?? 0) ? argumentTiming(i.consent, args.id, index) : "unknown" }] : [];
+  });
   const endorse: Record<string, number> = {};
   for (const b of Object.values(args.ballots)) for (const r of b) endorse[r] = (endorse[r] ?? 0) + 1;
   const mine = (me && args.ballots[me]) || [];
@@ -832,7 +836,7 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
             {!xs.length && <div class="muted small" style={{ padding: ".4rem 0" }}>None yet.</div>}
             {xs.map((x) => (
               <div class="row small arg" style={{ padding: ".35rem 0", borderBottom: "1px solid var(--line)", flexWrap: "nowrap" }}>
-                <span class="grow">{x.text}</span>
+                <span class="grow">{x.text}{x.timing === "later" && <span class="muted small"> · Added after consent started</span>}</span>
                 <button class={`small ${mine.includes(x.raw) ? "primary" : ""}`} disabled={!canAct} onClick={() => toggle(x.raw)} title="Endorse">👍 {endorse[x.raw] ?? 0}</button>
               </div>
             ))}
