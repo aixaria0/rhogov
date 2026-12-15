@@ -659,9 +659,32 @@ over all the same.
 - how many inbox messages someone has (not their contents, but see the note in
   [section 8](#8-inbox)).
 
-**Costs.** Every action is a small transaction paid in REV ("phlo" is the unit
-of work). Typical actions cost a tiny fraction of the test REV the playground's
-faucet gives you. Reading, browsing and seeing results are free.
+**Costs.** Writing to the chain uses a transaction paid in REV ("phlo" is
+the unit of work). Reading, browsing and seeing results do not require a
+transaction fee.
+
+**Balance needed before writing.** The node pre-charges the signed phlo
+limit multiplied by the network's phlo price. That is the balance needed
+up front, not necessarily the final execution fee. For councils using the
+new snapshot-capable Issue/5 contract, ordinary single-issue writes
+(including posting an argument) and consent writes use a 2,000,000-phlo
+limit. At a price of one dust per phlo, the required balance is 0.02 REV;
+if the network price is higher, it rises proportionally. Older non-consent
+Issue writes, ordinary Group and Inbox writes retain their existing
+1,000,000-phlo limit. Batch operations and contract installation have
+separate limits.
+
+The larger Issue/5 budget is a resource safeguard, not a participation
+rule or a guarantee that every possible council state fits within it.
+Native qualification reproduced a failure at the lower budget; 27
+measured writes succeeded at the 2,000,000-phlo client limit, with the
+largest observed execution cost 991,037 phlo
+([qualification evidence](https://github.com/rhovision-org/rhogov/actions/runs/49605838382)).
+These measurements are not a worst-case bound. A refused or failed
+transaction may still cost REV. If the balance check refuses submission,
+add sufficient REV (use the faucet only on a development network that
+offers one). If a signed submission has an uncertain outcome, check its
+status rather than submitting it again.
 
 **No server.** rhogov is a single web page. It talks only to the network node you
 chose; there's no rhogov server, database or account.
