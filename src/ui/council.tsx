@@ -746,7 +746,7 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
       {!i.consent && facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
 
       <div class="section"><Deliberation i={i} args={args} open={!closed && !i.consent} /></div>
-      <CouncilConsentPanel issue={i} canStart={facilitator && !closed && (!args?.sealed || args.sealed.closed)} />
+      <CouncilConsentPanel key={i.id} issue={i} canStart={facilitator && !closed && (!args?.sealed || args.sealed.closed)} />
 
       {!i.consent && !closed && (ph.phase === "vote" || ph.phase === "decided") && (
         <div class="section card">

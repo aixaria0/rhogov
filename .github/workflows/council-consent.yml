@@ -16,6 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: rhovision-org/quantum-os
+          ref: 14e69df384a835f1329f611870c159ea3757bd09
           path: quantum-os
           sparse-checkout: |
             bin
