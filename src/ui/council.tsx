@@ -14,9 +14,10 @@ import {
 import { Gov, type Group, type Issue, asksId, isMemberOf, isPending, makeId, pendingOf, q, qList, qSet } from "../chain/gov";
 import { displayName, gov, learnListed, myAddr } from "../state";
 import { ApproveModal, DelegateModal, learnFrom, useV4 } from "./groups";
-import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, usePeopleFilter } from "./kit";
+import { Addr, Info, Loading, Modal, PersonField, act, go, href, nameOf, useAsync, usePeopleFilter } from "./kit";
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
+import { loadCouncilIssue } from "./issue-route";
 
 const cHref = (cid: string, ...rest: string[]) => `/c/${[cid, ...rest].map(encodeURIComponent).join("/")}`;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -279,14 +280,20 @@ function NewCouncilModal({ onClose }: { onClose: () => void }) {
 
 // --- a council ----------------------------------------------------------------------
 
-export function CouncilScreen({ cid, tab = "decisions", sub }: { cid: string; tab?: string; sub?: string }) {
+type CouncilRoute = { cid: string; tab?: string; sub?: string };
+export function CouncilScreen(props: CouncilRoute) {
+  const { c } = gov.value!;
+  return <CouncilScreenScope key={JSON.stringify([c.node, c.chain ?? "", c.group, c.issue, props.cid])} {...props} />;
+}
+
+function CouncilScreenScope({ cid, tab = "decisions", sub }: CouncilRoute) {
   const G = gov.value!;
   const a = useAsync(() => loadCouncil(cid), [G.c.group, cid]);
   return (
     <Loading a={a}>{() => {
       const d = a.data;
       if (!d) return <div class="empty">This council doesn't exist. <a href="#/councils">All councils</a></div>;
-      if (tab === "d" && sub) return <DecisionScreen d={d} iid={sub} />;
+      if (tab === "d" && sub) return <DecisionScreen key={sub} d={d} iid={sub} />;
       const me = myAddr.value;
       const facilitator = d.weights?.by ?? d.group.admins[0];
       const newcomers = d.participants.filter((p) => !(d.weights?.voters ?? []).includes(p));
@@ -671,19 +678,22 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
 function DecisionScreen({ d, iid }: { d: CouncilData; iid: string }) {
   const G = gov.value!;
   const a = useAsync(async () => {
-    const [i, args] = await Promise.all([G.issue(iid), G.issue(argsIssueId(iid))]);
-    if (!i) return null;
+    const screen = await loadCouncilIssue(G, iid);
+    if (screen.kind !== "ordinary") return screen;
+    const { i, args } = screen;
     const results: ChamberResult[] = await Promise.all(d.chambers.map(async (ch) => {
       const b = chamberBallots(ch, i.ballots);
       const outcome = Object.keys(b).length ? await G.chamberOutcome(ch.id, iid, b).catch(() => null) : null;
       return { chamber: ch, outcome, share: approvalShare(i.options, outcome), ballots: Object.keys(b).length, members: ch.members.length, votes: approvals(i.options, b) };
     }));
-    return { i, args, results };
+    return { kind: "ordinary", i, args, results } as const;
   }, [G.c.issue, iid, d.group.id]);
   return (
     <Loading a={a}>{() => {
-      if (!a.data) return <div class="empty">This decision doesn't exist.</div>;
-      return <Decision d={d} {...a.data} />;
+      const screen = a.data;
+      if (!screen || screen.kind === "missing") return <div class="empty">This decision doesn't exist.</div>;
+      if (screen.kind === "charter") return <div class="empty">Charter proposals use the read-only issue view. {screen.i.gid && <a href={href("v", screen.i.gid, screen.i.id)}>Open charter status</a>}</div>;
+      return <Decision d={d} i={screen.i} args={screen.args} results={screen.results} />;
     }}</Loading>
   );
 }

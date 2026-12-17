@@ -1,6 +1,6 @@
 // Route reserved charter references before requesting an ordinary vote tally.
 import type { Gov } from "../chain/gov";
-import { aboutIssueId } from "../chain/council";
+import { aboutIssueId, argsIssueId } from "../chain/council";
 
 /** Preserve exact legacy /1 routing; unknown or malformed later versions fail closed. */
 export function needsCharterIssueView(title: string, proposalId = ""): boolean {
@@ -27,4 +27,12 @@ export async function loadIssueScreen(
   if (!g) return { kind: "missing" } as const;
   // The sibling issue may have been opened by anyone; only the opener's description counts.
   return { kind: "ordinary", i, g, out, about: about?.by === i.by ? about.title : "" } as const;
+}
+
+/** Never read ordinary decision inputs or mount its controls for a reserved charter. */
+export async function loadCouncilIssue(G: Pick<Gov, "issue">, iid: string) {
+  const i = await G.issue(iid);
+  if (!i) return { kind: "missing" } as const;
+  if (needsCharterIssueView(i.title, i.id)) return { kind: "charter", i } as const;
+  return { kind: "ordinary", i, args: await G.issue(argsIssueId(iid)) } as const;
 }

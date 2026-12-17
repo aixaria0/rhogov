@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Gov, toGroup, toIssue } from "../src/chain/gov";
-import { aboutIssueId } from "../src/chain/council";
-import { loadIssueScreen, needsCharterIssueView } from "../src/ui/issue-route";
+import { aboutIssueId, argsIssueId } from "../src/chain/council";
+import { loadCouncilIssue, loadIssueScreen, needsCharterIssueView } from "../src/ui/issue-route";
 
 const gid = "fixture";
 const iid = "success-charter-" + "b".repeat(64);
@@ -68,4 +68,22 @@ test("an unavailable issue does not load ordinary vote capabilities", async () =
   f.G.issue = async () => null;
   assert.deepEqual(await loadIssueScreen(f.G, gid, iid), { kind: "missing" });
   assert.deepEqual(f.calls, []);
+});
+
+test("Council blocks all ordinary decision inputs for V2 and malformed reserved issues", async () => {
+  for (const title of ["qos/charter-ref/2:reference", "qos/success-charter/7:unknown", "unexpected"]) {
+    const f = fixture(title);
+    const result = await loadCouncilIssue(f.G, iid);
+    assert.equal(result.kind, "charter");
+    assert.deepEqual(f.calls, ["issue:" + iid]);
+  }
+});
+
+test("ordinary and V1 Council decisions retain the arguments issue read", async () => {
+  for (const title of ["Ordinary", "qos/charter-ref/1:legacy"]) {
+    const f = fixture(title, "decision");
+    const result = await loadCouncilIssue(f.G, "decision");
+    assert.equal(result.kind, "ordinary");
+    assert.deepEqual(f.calls, ["issue:decision", "issue:" + argsIssueId("decision")]);
+  }
 });
