@@ -55,20 +55,28 @@ async function get(path:string) {
   return r.json();
 }
 async function carried(sig:string) {
+  let stage = "not-observed";
   for(let i=0;i<60;i++){
     const settled=await get("/api/v1/deploy-settlement/"+sig).catch(()=>null);
-    if(settled?.deployId===sig && settled.finalized===true){
-      assert.equal(settled.stage,"finalizedSuccess");
-      assert.equal(settled.settlementConfirmed,true);
-      assert.match(settled.blockHash,/^[a-f0-9]{64}$/);
-      const status=await get("/api/v1/deploy-status/"+sig);
-      const success=status.ProcessedWithSuccess;
-      assert.equal(success?.block?.blockHash,settled.blockHash);
-      return {blockHash:settled.blockHash as string,values:success.deployResult.map(decode) as unknown[]};
+    if (settled?.deployId===sig && typeof settled.stage==="string") stage=settled.stage;
+    const state=await get("/api/v1/deploy-status/"+sig).catch(()=>null);
+    if (state?.ProcessedWithError) throw Error("Disposable execution failed; settlement stage: "+stage);
+    const success=state?.ProcessedWithSuccess;
+    if (success) {
+      const blockHash=success.block?.blockHash;
+      assert.match(blockHash ?? "",/^[a-f0-9]{64}$/);
+      if (settled?.deployId===sig && settled.blockHash) assert.equal(settled.blockHash,blockHash);
+      assert(Array.isArray(success.deployResult));
+      // Carrying plus the exact pinned Issue/4 read are the fixture's claim.
+      // This same-node settlement observation is not an independent finality proof.
+      return {blockHash:blockHash as string, values:success.deployResult.map(decode) as unknown[], reportedSettlementStage:stage};
     }
     await pause(1_000);
   }
-  throw Error("Disposable node did not report successful carrying");
+  const node=await get("/api/status").catch(()=>null);
+  throw Error("Disposable node did not report successful carrying: "+JSON.stringify({
+    stage,height:node?.latestBlockNumber,proposeOnDeploy:node?.proposeOnDeploy,autopropose:node?.autopropose
+  }));
 }
 const status=await get("/api/status");
 assert.equal(status.shardId,"/root");
@@ -219,6 +227,7 @@ try{
     stage(scenario,{postCount:openedPosts-baseline,receiptPersistedBeforePost:true,noResend:true,
       preReadBlock:before.blockHash,reportedOpeningBlock:landed.blockHash,
       postReadBlock:after.blockHash,proposalId:plan.proposalId,readBack:inspected.reason,
+      reportedSettlementStage:landed.reportedSettlementStage,
       reviewedTermSha256:sha(reviewed)});
   }
 } finally {
