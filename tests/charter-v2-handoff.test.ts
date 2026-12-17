@@ -28,7 +28,7 @@ function fixture(){
   const rows=new Map<string,string>();
   const journal:CharterV2JournalEnvironment={
     storage:{getItem:k=>rows.get(k)??null,setItem:(k,v)=>{rows.set(k,v);}},
-    locks:{request:async (name:string,_options:LockOptions,cb:LockGrantedCallback)=>cb({name,mode:"exclusive"})} as LockManager,
+    locks:{request:async <T>(name:string,_options:LockOptions,cb:LockGrantedCallback<T>):Promise<T>=>cb({name,mode:"exclusive"})} as LockManager,
   };
   return {rows,journal};
 }
