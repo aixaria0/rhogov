@@ -2,7 +2,8 @@
 // before signing, created in two deploys; a "later" council created from its
 // parent's page when needed; and the structure exported back as a template.
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("the rholo template creates a network council and its issue councils when needed", async ({ browser }) => {

@@ -1,5 +1,6 @@
 // #3: background inbox alerts are opt-in, slower while hidden, and never re-prompt after decline.
-import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { test } from "./fixtures";
 import { APP, KEYS } from "./helpers";
 
 const c = {

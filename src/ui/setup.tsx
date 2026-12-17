@@ -8,7 +8,7 @@ import { decryptKeystore, looksLikeKeystore } from "../chain/keystore";
 import { nameError } from "../chain/people";
 import { RNode, StillUnknown, type NodeStatus } from "../chain/node";
 import {
-  NETWORKS, R_WALLET, acceptChain, active, addCommunity, chainIdOf, communities, displayName, earlier, nodeBase, keyName, myAddr, parseInvite, secretKey, setKey,
+  NETWORKS, R_WALLET, acceptChain, active, addCommunity, chainIdOf, communities, displayName, earlier, nodeBase, knownGenesis, keyName, myAddr, parseInvite, secretKey, setKey,
   setSetupNode, setupNode,
 } from "../state";
 import { Copy, Info, Spinner, act, go, notify, short } from "./kit";
@@ -241,7 +241,11 @@ export function CommunityForm({ node }: { node: string }) {
     let unknown = false;
     const uris = await act("Starting your community", async (t) => {
       try {
-        return await Gov.install(node, key, t, { resume: pending?.sig, onSubmitted: (sig) => remember({ sig, name: cname }) });
+        return await Gov.install(node, key, t, {
+          resume: pending?.sig,
+          genesis: knownGenesis.value[nodeBase(node)],
+          onSubmitted: (sig) => remember({ sig, name: cname }),
+        });
       } catch (e) {
         // Still unknown: keep remembering it. Definitely not carried, or failed: forget it.
         if (e instanceof StillUnknown) unknown = true; else remember(null);

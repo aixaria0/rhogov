@@ -1,6 +1,7 @@
 // A key saved as a password-protected keystore file comes back from that file (#86).
 // Needs no node: every request to one is refused, and the key's name lookup gives up.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { readFileSync } from "node:fs";
 import { APP, KEYS } from "./helpers";
 
