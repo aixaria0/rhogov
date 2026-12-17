@@ -120,3 +120,39 @@ console.log("PASS: shared rehashed and wallet-authorized private-field vectors r
 import * as policyModule from "../src/chain/charter-policy.js";
 import {checkPolicy} from "../contract/check-charter-policy.mjs";
 checkPolicy(policyModule, charter);
+
+import { buildCharterV2, charterReferenceV2 } from "../src/chain/charter-protocol-v2.js";
+import { projectRhoGovLegacyCharter, readRhoGovCharterPolicyV2 } from "../src/chain/success-charter-v2.js";
+
+const makeV2 = (numerator: number, denominator: number) =>
+  buildCharterV2(vector.content, {
+    id: "majority-with-quorum", version: 1, settings: { quorum: { numerator, denominator } },
+  }, projectRhoGovLegacyCharter);
+const signV2 = (hash: string) => {
+  const bytes = new TextEncoder().encode("qos:success-charter/1:handoff\n"+hash+"\n"+anchor);
+  const sig = secp256k1.sign(sha256(bytes),key,{prehash:false,format:"compact"});
+  return "sc1:"+anchor+":"+toHex(pub)+":"+toHex(sig);
+};
+const firstV2 = makeV2(1,4);
+const signedV2 = { ...firstV2.content, charterHash: firstV2.charterHash, signatures:[signV2(firstV2.charterHash)] };
+const makeObservation = (artifact: typeof signedV2) => ({
+  id: proposalId(artifact.charterHash), gid: charter.group.id,
+  title: charterReferenceV2(artifact, group.map(m=>m.addr), projectRhoGovLegacyCharter).title,
+  options: ["approve","reject","abstain"], voters: group.map(m=>m.addr),
+  guests: [], rollLog: [], mode: "approval", status: "closed",
+});
+const v2Observation = makeObservation(signedV2);
+const expectedV2 = { groupId:charter.group.id, charterHash:signedV2.charterHash };
+const v2Status = readRhoGovCharterPolicyV2(v2Observation,signedV2,expectedV2,group);
+assert.equal(v2Status.status,"pending");
+assert.equal(v2Status.ruleVerified,true);
+assert.deepEqual(v2Status.rule,{ id:"majority-with-quorum", version:1, settings:{quorum:{numerator:1,denominator:4}} });
+assert.equal(readRhoGovCharterPolicyV2(v2Observation,null,expectedV2,group).ruleVerified,false);
+assert.throws(()=>readRhoGovCharterPolicyV2({...v2Observation,id:"unrelated"},null,expectedV2,group));
+assert.throws(()=>readRhoGovCharterPolicyV2(v2Observation,signedV2,expectedV2,[{...group[0],role:"member"}]));
+const secondV2 = makeV2(1,2);
+const staleWallet = { ...secondV2.content, charterHash:secondV2.charterHash, signatures:signedV2.signatures };
+assert.notEqual(staleWallet.charterHash,signedV2.charterHash);
+assert.throws(()=>readRhoGovCharterPolicyV2(makeObservation(staleWallet),staleWallet,
+  {groupId:charter.group.id,charterHash:staleWallet.charterHash},group));
+console.log("PASS: versioned charter settings are bound to an actual wallet, with status pending");
