@@ -55,8 +55,8 @@ for(const without of [
   assert.equal(got.ruleVerified,false);
   assert.equal(got.diagnostic,null);
 }
-assert.equal(auditRhoGovCharterPolicyV2({...low,artifact:null,get native(){
-  assert.fail("unverified artifact must not read the native observation");
+assert.equal(auditRhoGovCharterPolicyV2({...low,artifact:null,get native(): never {
+  throw new Error("unverified artifact must not read the native observation");
 }}).diagnostic,null);
 assert.equal(auditRhoGovCharterPolicyV2({...low,native:null}).diagnostic,null);
 assert.equal(auditRhoGovCharterPolicyV2({...low,observation:{...low.observation,status:"open"}}).diagnostic,null);

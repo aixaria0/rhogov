@@ -154,6 +154,7 @@ assert.equal(freshV2Status.rollHistory,"not-reported");
 assert.equal(freshV2Status.openingEvidence,"unverified");
 assert.throws(()=>readRhoGovCharterPolicyV2({...freshV2Observation,rollLog:[{}]},signedV2,expectedV2,group));
 
+assert.ok("rule" in v2Status);
 assert.deepEqual(v2Status.rule,{ id:"majority-with-quorum", version:1, settings:{quorum:{numerator:1,denominator:4}} });
 assert.equal(readRhoGovCharterPolicyV2(v2Observation,null,expectedV2,group).ruleVerified,false);
 assert.throws(()=>readRhoGovCharterPolicyV2({...v2Observation,id:"unrelated"},null,expectedV2,group));

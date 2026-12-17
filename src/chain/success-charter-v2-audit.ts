@@ -39,6 +39,8 @@ function ballots(value: unknown, roll: Set<string>) {
   return result;
 }
 
+// Requires caller-supplied snapshot provenance. This diagnostic does not
+// independently prove the selected Group/4 or Issue/4 contract identity.
 export function auditRhoGovCharterPolicyV2(input: CharterV2AuditInput) {
   const { observation, expected, snapshot, artifact, walletEvidence } = input;
   const observed = record(observation, "v2 charter observation");
@@ -64,7 +66,8 @@ export function auditRhoGovCharterPolicyV2(input: CharterV2AuditInput) {
     return { addr: member.addr, role: member.role };
   });
   const verified = readRhoGovCharterPolicyV2(observation, artifact, expected, members);
-  if (!verified.ruleVerified || !verified.rule) throw new Error("charter rule is unverified");
+  if (!verified.ruleVerified || !("rule" in verified) || !verified.rule)
+    throw new Error("charter rule is unverified");
   const base = { status: "pending", charterHash: verified.charterHash, ruleVerified: true, rule: verified.rule } as const;
   if (observed.status !== "closed")
     return { ...base, diagnostic: null, reason: "closed charter observation required" } as const;
