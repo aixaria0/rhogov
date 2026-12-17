@@ -156,3 +156,27 @@ assert.notEqual(staleWallet.charterHash,signedV2.charterHash);
 assert.throws(()=>readRhoGovCharterPolicyV2(makeObservation(staleWallet),staleWallet,
   {groupId:charter.group.id,charterHash:staleWallet.charterHash},group));
 console.log("PASS: versioned charter settings are bound to an actual wallet, with status pending");
+
+
+// Exercise the existing status entry point with a raw Issue/4 row. No second
+// read or native tally can substitute for an unverified artifact.
+const { Gov } = await import("../src/chain/gov");
+const { id: v2Id, rollLog: omittedRollLog, ...v2Stored } = v2Observation;
+const v2Raw = { ...v2Stored, voters: Object.fromEntries(v2Stored.voters.map(v => [v, true])), guests: {} };
+let v2Reads = 0;
+const statusClient = {
+  c: { issue: "rho:id:fixture" },
+  read: async (_uri: string, verb: string, args: string[]) => {
+    assert.equal(verb, "issueOf");
+    assert.deepEqual(args, [JSON.stringify(v2Id)]);
+    v2Reads++;
+    return v2Raw;
+  },
+} as unknown as InstanceType<typeof Gov>;
+const observedV2Status = await Gov.prototype.successCharterStatus.call(statusClient, expectedV2.groupId, expectedV2.charterHash);
+assert.equal(observedV2Status.status, "pending");
+assert.equal(observedV2Status.proposalId, v2Id);
+assert.equal(observedV2Status.artifact, "unverified");
+assert.equal(v2Reads, 1);
+await assert.rejects(Gov.prototype.successCharterStatus.call(statusClient, "wrong-group", expectedV2.charterHash));
+console.log("PASS: RhoGov v2 status dispatch makes one read and leaves evidence pending");

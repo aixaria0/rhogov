@@ -13,6 +13,7 @@
 
 import * as core from "./rgov-core.js";
 import { opening, archiveCharter, auditVote, frozenRoll } from "./charter-policy.js";
+import { observeCharterV2Issue } from "./charter-protocol-v2.js";
 import { proposalId as charterProposalId, encodeCharterTitle,
          verifyCharterSignatures, readCharterIssue, type ExportedCharter, type CharterStatus
        } from "./success-charter";
@@ -614,7 +615,16 @@ export class Gov {
   }
 
   async successCharterStatus(groupId: string, charterHash: string): Promise<CharterStatus> {
-    return readCharterIssue(await this.issue(charterProposalId(charterHash)), groupId, charterHash);
+    const proposalId = charterProposalId(charterHash);
+    const raw = await this.read(this.c.issue, "issueOf", [q(proposalId)]);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const title = (raw as Record<string, unknown>).title;
+      if (typeof title === "string" && title.startsWith("qos/charter-ref/2:")) {
+        return { ...observeCharterV2Issue(raw, { proposalId, groupId }),
+          status: "pending" as const };
+      }
+    }
+    return readCharterIssue(toIssue(proposalId, raw), groupId, charterHash);
   }
 
   /**
