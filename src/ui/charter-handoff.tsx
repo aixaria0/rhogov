@@ -132,7 +132,7 @@ export function CharterHandoffModal({ groupName, groupId, current, preview, subm
     </>}>
     <div class="stack">
       <p class="muted">Group: <b>{groupName}</b> ({groupId}). A charter proposal is not a governance result.</p>
-      {!submit && <p class="callout small">Preview only. This community has no verified publication target configured. No proposal will be signed or sent.</p>
+      {!submit && <p class="callout small">Preview only. This community has no verified publication target configured. No proposal will be signed or sent.</p>}
       {!review && !result && <>
         <label class="field">Canonical signed JSON file
           <input type="file" accept=".json,application/json" disabled={busy}
