@@ -4,16 +4,8 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { MAX_CHARTER_ARCHIVE_BYTES, readSelectedCharterArchive } from "./charter-archive-input";
 import { Modal, href } from "./kit";
 
-export type CharterPreview = Readonly<{
-  proposalId: string; groupId: string; charterHash: string; locator: string;
-  title: string; voters: readonly string[]; rule: unknown;
-}>;
-export type CharterReview = Readonly<{
-  plan: CharterPreview; exactTerm: string; node: string; networkId: string;
-  shardId: string; genesisHash: string; groupUri: string; issueUri: string;
-  wallet: string; phloLimit: number; phloPrice: number;
-}>;
-export type CharterResult = Readonly<{ status: "pending" | "unknown" | "cancelled"; reason?: string }>;
+import { sameCharterPreview, type CharterPreview, type CharterReview, type CharterResult } from "../chain/charter-v2-browser.js";
+
 type Props = {
   groupId: string; groupName: string;
   // Compare the captured route, endpoint, community and wallet with their current values.
@@ -23,12 +15,6 @@ type Props = {
   submit?: (signed: unknown, preview: CharterPreview, review: (target: CharterReview) => Promise<boolean>) => Promise<CharterResult>;
   onClose: () => void;
 };
-
-function samePlan(a: CharterPreview, b: CharterPreview) {
-  return a.proposalId === b.proposalId && a.groupId === b.groupId &&
-    a.charterHash === b.charterHash && a.locator === b.locator && a.title === b.title &&
-    a.voters.length === b.voters.length && a.voters.every((addr, j) => addr === b.voters[j]);
-}
 
 export function CharterHandoffModal({ groupName, groupId, current, preview, submit, onClose }: Props) {
   const [raw, setRaw] = useState("");
@@ -100,7 +86,7 @@ export function CharterHandoffModal({ groupName, groupId, current, preview, subm
     let asked = false;
     try {
       const outcome = await submit(signed, plan, async (target) => {
-        if (asked || !stillCurrent() || !samePlan(target.plan, plan)) return false;
+        if (asked || !stillCurrent() || !sameCharterPreview(target.plan, plan)) return false;
         asked = true;
         const accepted = await new Promise<boolean>(resolve => {
           consent.current = resolve;
@@ -161,6 +147,9 @@ export function CharterHandoffModal({ groupName, groupId, current, preview, subm
           <dt>Genesis</dt><dd class="mono">{review.genesisHash}</dd>
           <dt>Group/4</dt><dd class="mono">{review.groupUri}</dd>
           <dt>Issue/4</dt><dd class="mono">{review.issueUri}</dd>
+          <dt>Reviewed node build</dt><dd class="mono">{review.build}</dd>
+          <dt>Reviewed source commit</dt><dd class="mono">{review.sourceCommit}</dd>
+          <dt>Reviewed contracts digest</dt><dd class="mono">{review.contractDigest}</dd>
           <dt>Signing wallet</dt><dd class="mono">{review.wallet}</dd>
           <dt>Phlo limit / price</dt><dd>{review.phloLimit} / {review.phloPrice}</dd>
         </dl>

@@ -15,6 +15,7 @@ import * as core from "./rgov-core.js";
 import { opening, archiveCharter, auditVote, frozenRoll } from "./charter-policy.js";
 import { observeCharterV2Issue } from "./charter-protocol-v2.js";
 import { inspectRhoGovV2ForPreview, planRhoGovV2Preview } from "./success-charter-v2.js";
+import { openBrowserReviewedCharter, type BrowserCharterScope, type CharterPreview, type CharterReview } from "./charter-v2-browser.js";
 import { proposalId as charterProposalId, encodeCharterTitle,
          verifyCharterSignatures, readCharterIssue, type ExportedCharter, type CharterStatus
        } from "./success-charter";
@@ -621,6 +622,28 @@ export class Gov {
     const group = await this.group(snapshot.group.id);
     if (!group) throw new GovError("on-chain group must exist before charter preview");
     return planRhoGovV2Preview(snapshot, group.members);
+  }
+
+
+  /** Uses the current wallet through Gov's existing accessor; the UI never receives it. */
+  async publishReviewedSuccessCharterV2(artifact: unknown, expected: CharterPreview,
+    current: () => BrowserCharterScope | null, review: (request: CharterReview) => Promise<boolean>) {
+    const scope = () => {
+      const s = current();
+      return s && s.node === this.c.node && s.genesis === this.c.chain && s.groupUri === this.c.group &&
+        s.issueUri === this.c.issue && s.groupId === expected.groupId ? s : null;
+    };
+    return openBrowserReviewedCharter(artifact, expected, {
+      current: scope,
+      readMembers: async gid => {
+        const group = await this.group(gid);
+        if (!group || group.id !== gid) throw new GovError("The reviewed on-chain group is unavailable");
+        return group.members;
+      },
+      key: () => this.key(),
+      journal: () => ({storage: globalThis.localStorage, locks: globalThis.navigator.locks}),
+      review,
+    });
   }
 
   async successCharterStatus(groupId: string, charterHash: string): Promise<CharterStatus> {

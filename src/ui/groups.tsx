@@ -1,7 +1,8 @@
 // groups.tsx — the groups directory and a group's page (members, trust, delegation, votes).
 import { useState } from "preact/hooks";
 import { type Community, type Group, type Issue, type Standing, asksId, isMemberOf, isPending, makeId, membershipStatus, pendingOf, q, qSet } from "../chain/gov";
-import { displayName, forgetMembership, gov, learnGroups, learnNames, myAddr } from "../state";
+import { chainReset, displayName, forgetMembership, gov, learnGroups, learnNames, liveGenesis, myAddr, nodeBase } from "../state";
+import { resolveBrowserCharterPin, type BrowserCharterScope } from "../chain/charter-v2-browser.js";
 import { Addr, Info, Loading, Modal, PLAIN, PersonField, Trust, act, go, href, nameOf, route, useAsync, usePeopleFilter } from "./kit";
 import { IssueCard, NewIssueModal } from "./votes";
 import { CharterHandoffModal } from "./charter-handoff";
@@ -189,6 +190,14 @@ function Votes({ g, issues, member }: { g: Group; issues: Issue[]; member: boole
     return gov.value === G && myAddr.value === wallet &&
       parts[0] === "g" && parts[1] === g.id && (parts[2] ?? "votes") === "votes";
   };
+  const publicationScope = (): BrowserCharterScope | null => {
+    if (!wallet || !current() || chainReset.value || !G.c.chain) return null;
+    const genesis = liveGenesis.value[nodeBase(G.c.node)];
+    if (!genesis) return null;
+    return {node:G.c.node,genesis:G.c.chain,liveGenesis:genesis,groupUri:G.c.group,
+      issueUri:G.c.issue,groupId:g.id,wallet};
+  };
+  const canPublish = admin && !!resolveBrowserCharterPin(publicationScope());
   const open = issues.filter((i) => i.status !== "closed").reverse();
   const closed = issues.filter((i) => i.status === "closed").reverse();
   return (
@@ -206,7 +215,9 @@ function Votes({ g, issues, member }: { g: Group; issues: Issue[]; member: boole
       {creating && <NewIssueModal g={g} onClose={() => setCreating(false)} />}
       {admin && charter === target && <CharterHandoffModal key={target}
         groupId={g.id} groupName={g.name} current={current}
-        preview={artifact => G.previewSuccessCharterV2(artifact)} onClose={() => setCharter(null)} />}
+        preview={artifact => G.previewSuccessCharterV2(artifact)}
+        submit={canPublish ? (artifact, plan, review) => G.publishReviewedSuccessCharterV2(artifact, plan, publicationScope, review) : undefined}
+        onClose={() => setCharter(null)} />}
     </div>
   );
 }

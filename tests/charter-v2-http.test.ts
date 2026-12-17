@@ -7,6 +7,7 @@ import { buildCharterV2 } from "../src/chain/charter-protocol-v2.js";
 import {
   attestReviewedRhoGovCharterV2, inspectReviewedRhoGovCharterV2, openReviewedRhoGovCharterV2,
 } from "../src/chain/charter-v2-http.js";
+import { openBrowserReviewedCharter, resolveBrowserCharterPin, type BrowserCharterScope } from "../src/chain/charter-v2-browser.js";
 import type { CharterV2JournalEnvironment } from "../src/chain/charter-v2-journal.js";
 import { hex, publicKeyOf, revAddressOf, unhex, verifyD1DeployData } from "../src/chain/keys.js";
 import { planRhoGovV2Preview, projectRhoGovLegacyCharter } from "../src/chain/success-charter-v2.js";
@@ -81,6 +82,61 @@ function mocked(mode:Mode) {
   const deployed = ()=>events.filter(e=>e.url.pathname==="/api/deploy");
   return {events,options,journal,review,keyOf,deployed,keyCalls:()=>keyCalls};
 }
+
+// Real browser coordination path with an explicitly injected disposable pin and no network.
+const browserScope: BrowserCharterScope = {
+  node:target.origin,groupUri:target.groupUri,issueUri:target.issueUri,groupId:plan.groupId,
+  genesis:target.genesisHash,liveGenesis:target.genesisHash,wallet:addr};
+const allowed = {release,groupId:plan.groupId,phloLimit:input.phloLimit,phloPrice:input.phloPrice};
+assert.equal(resolveBrowserCharterPin(browserScope),null,"build allowlist remains empty");
+assert.deepEqual(resolveBrowserCharterPin(browserScope,[allowed]),allowed);
+for (const changed of [
+  {node:target.origin+"/other"},{node:"http://fixture.invalid"},{node:target.origin+"?x"},
+  {liveGenesis:""},{liveGenesis:nextBlockHash},{genesis:nextBlockHash},
+  {groupUri:"rho:id:wronggroup"},{issueUri:"rho:id:wrongissue"},{groupId:"different"},{wallet:""},
+]) assert.equal(resolveBrowserCharterPin({...browserScope,...changed},[allowed]),null);
+assert.equal(resolveBrowserCharterPin(browserScope,[allowed,allowed]),null,"ambiguous registry entries never enable");
+
+const blocked = () => { throw new Error("wrong/unconfigured target reached a privileged hook"); };
+await assert.rejects(openBrowserReviewedCharter(artifact,plan,{
+  current:()=>browserScope,readMembers:blocked,key:blocked,journal:blocked,review:blocked,
+}),/No reviewed D-1 charter destination/);
+await assert.rejects(openBrowserReviewedCharter(artifact,plan,{
+  current:()=>({...browserScope,issueUri:"rho:id:wrongissue"}),readMembers:blocked,
+  key:blocked,journal:blocked,review:blocked,
+},{allowlist:[allowed]}),/No reviewed D-1 charter destination/);
+
+const browserCancel = mocked("normal");
+let shownCancel = 0, writesCancel = 0;
+const cancelResult = await openBrowserReviewedCharter(artifact,plan,{
+  current:()=>browserScope,readMembers:async()=>members,key:browserCancel.keyOf,
+  journal:()=>({...browserCancel.journal,storage:{getItem:()=>null,setItem:()=>{ writesCancel++; }}}),
+  review:async (displayed)=>{
+    shownCancel++; assert.equal(displayed.plan.title,plan.title);
+    assert.equal(displayed.node,target.origin); assert.equal(displayed.sourceCommit,release.sourceCommit);
+    assert(displayed.exactTerm.includes(plan.proposalId)); return false;
+  },
+},{allowlist:[allowed],fetcher:browserCancel.options.fetcher});
+assert.equal(cancelResult.status,"cancelled");
+assert.equal(shownCancel,1);
+assert.equal(browserCancel.keyCalls(),1,"only public-identity derivation, no signing key acquisition");
+assert.equal(writesCancel,0);
+assert.equal(browserCancel.events.length,0);
+
+const browserPost = mocked("normal");
+let exactBrowser = "";
+const browserResult = await openBrowserReviewedCharter(artifact,plan,{
+  current:()=>browserScope,readMembers:async()=>members,key:browserPost.keyOf,journal:()=>browserPost.journal,
+  review:async displayed=>{
+    exactBrowser=displayed.exactTerm;
+    assert.equal(displayed.wallet,addr);
+    assert.equal(displayed.genesisHash,target.genesisHash);
+    return browserPost.review(exactBrowser);
+  },
+},{allowlist:[allowed],fetcher:browserPost.options.fetcher});
+assert.equal(browserResult.reason,"acknowledged");
+assert.equal(browserPost.deployed().length,1);
+assert.equal(browserPost.deployed()[0].body.data.term,exactBrowser);
 
 const plain=mocked("normal");
 const read=await attestReviewedRhoGovCharterV2(req,plain.options);

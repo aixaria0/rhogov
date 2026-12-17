@@ -106,7 +106,7 @@ const installUri=(values:unknown[],kind:"Group"|"Issue")=>{
 const groupUri=installUri(groupInstall.values,"Group"), issueUri=installUri(issueInstall.values,"Issue");
 const vector=JSON.parse(readFileSync(join(workspace,"contract/success-charter-1-vector.json"),"utf8"));
 const gid=vector.content.group.id as string;
-await bootstrap(core.createGroupProgram(groupUri,gid,vector.content.group.name));
+await bootstrap(core.writeProgram(groupUri, "self", "create", [JSON.stringify(gid), JSON.stringify(vector.content.group.name), JSON.stringify("open")]));
 assert.equal(bootstrapPosts,3);
 stage("local D-1 contracts installed and group created",{
   genesis,groupUri,issueUri,build:status.version.node,reportedGroupInstallBlock:groupInstall.blockHash,
