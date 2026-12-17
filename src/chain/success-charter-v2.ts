@@ -1,5 +1,7 @@
 // RhoGov v2 consumer only. No submit or status promotion is exposed here.
-import { readCharterReferenceV2 } from "./charter-protocol-v2.js";
+import {
+  charterReferenceV2, readCharterReferenceV2, snapshotCharterV2Artifact,
+} from "./charter-protocol-v2.js";
 import { proposalId, verifyCharterSignatures, type CharterWalletEnvelope } from "./success-charter.js";
 
 type RecordValue = Record<string, unknown>;
@@ -53,6 +55,32 @@ export function projectRhoGovLegacyCharter(value: unknown): RecordValue {
   return projected;
 }
 
+export function inspectRhoGovV2ForPreview(artifact: unknown) {
+  return snapshotCharterV2Artifact(artifact, projectRhoGovLegacyCharter);
+}
+
+export function planRhoGovV2Preview(artifact: unknown, chainMembers: ChainMember[]) {
+  const a = inspectRhoGovV2ForPreview(artifact);
+  verifyRhoGovV2Wallets(a, a.charterHash, chainMembers);
+  const voters = Object.freeze(chainMembers.map(m => m.addr).sort());
+  const { reference, title } = charterReferenceV2(a, voters, projectRhoGovLegacyCharter);
+  return Object.freeze({ status: "preview" as const, proposalId: proposalId(a.charterHash),
+    charterHash: a.charterHash, groupId: a.group.id, rule: a.charterRule, voters,
+    title, locator: reference.locator });
+}
+
+function verifyRhoGovV2Wallets(value: unknown, hash: string, chainMembers: ChainMember[]): true {
+  const a = record(value);
+  if (a.charterHash !== hash || !Array.isArray(a.signatures)
+      || a.signatures.some(s => typeof s !== "string"))
+    throw new Error("invalid wallet authorization envelope");
+  const b = projectRhoGovLegacyCharter({ ...a, schema: "success-charter/1", version: 1 });
+  verifyCharterSignatures({
+    charterHash: hash, members: b.members as CharterWalletEnvelope["members"], signatures: a.signatures,
+  }, chainMembers);
+  return true;
+}
+
 export function readRhoGovCharterPolicyV2(
   observation: unknown, artifact: unknown, expected: { groupId: string; charterHash: string },
   chainMembers: ChainMember[],
@@ -67,20 +95,7 @@ export function readRhoGovCharterPolicyV2(
   }
   const result = readCharterReferenceV2(
     observed, artifact, projectRhoGovLegacyCharter,
-    (value: unknown): true => {
-      const a = record(value);
-      if (a.charterHash !== expected.charterHash || !Array.isArray(a.signatures)
-          || a.signatures.some(s => typeof s !== "string"))
-        throw new Error("invalid wallet authorization envelope");
-      const b = projectRhoGovLegacyCharter({
-        ...a, schema: "success-charter/1", version: 1,
-      });
-      verifyCharterSignatures({
-        charterHash: expected.charterHash, members: b.members as CharterWalletEnvelope["members"],
-        signatures: a.signatures,
-      }, chainMembers);
-      return true;
-    },
+    (value: unknown): true => verifyRhoGovV2Wallets(value, expected.charterHash, chainMembers),
   );
   if (result.charterHash !== expected.charterHash || result.status !== "pending")
     throw new Error("unexpected charter reference result");

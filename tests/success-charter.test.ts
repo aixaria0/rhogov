@@ -146,6 +146,14 @@ const expectedV2 = { groupId:charter.group.id, charterHash:signedV2.charterHash 
 const v2Status = readRhoGovCharterPolicyV2(v2Observation,signedV2,expectedV2,group);
 assert.equal(v2Status.status,"pending");
 assert.equal(v2Status.ruleVerified,true);
+const { rollLog: _missingHistory, ...freshV2Observation } = v2Observation;
+const freshV2Status = readRhoGovCharterPolicyV2(freshV2Observation,signedV2,expectedV2,group);
+assert.equal(freshV2Status.status,"pending");
+assert.equal(freshV2Status.ruleVerified,true);
+assert.equal(freshV2Status.rollHistory,"not-reported");
+assert.equal(freshV2Status.openingEvidence,"unverified");
+assert.throws(()=>readRhoGovCharterPolicyV2({...freshV2Observation,rollLog:[{}]},signedV2,expectedV2,group));
+
 assert.deepEqual(v2Status.rule,{ id:"majority-with-quorum", version:1, settings:{quorum:{numerator:1,denominator:4}} });
 assert.equal(readRhoGovCharterPolicyV2(v2Observation,null,expectedV2,group).ruleVerified,false);
 assert.throws(()=>readRhoGovCharterPolicyV2({...v2Observation,id:"unrelated"},null,expectedV2,group));
@@ -179,4 +187,27 @@ assert.equal(observedV2Status.proposalId, v2Id);
 assert.equal(observedV2Status.artifact, "unverified");
 assert.equal(v2Reads, 1);
 await assert.rejects(Gov.prototype.successCharterStatus.call(statusClient, "wrong-group", expectedV2.charterHash));
+const invalidRollClient = {
+  ...statusClient, c: { issue: "rho:id:fixture" },
+  read: async () => ({ ...v2Raw, voters: { [group[0].addr]: false } }),
+} as unknown as InstanceType<typeof Gov>;
+await assert.rejects(Gov.prototype.successCharterStatus.call(invalidRollClient, expectedV2.groupId, expectedV2.charterHash), /roll/);
 console.log("PASS: RhoGov v2 status dispatch makes one read and leaves evidence pending");
+
+let previewReads = 0;
+const v2PreviewClient = {
+  group: async (gid: string) => {
+    assert.equal(gid, expectedV2.groupId);
+    previewReads++;
+    return { members: group };
+  },
+} as unknown as InstanceType<typeof Gov>;
+await assert.rejects(Gov.prototype.previewSuccessCharterV2.call(v2PreviewClient,
+  { ...signedV2, charterHash: "f".repeat(64) }), /charter hash/);
+assert.equal(previewReads, 0);
+const planV2 = await Gov.prototype.previewSuccessCharterV2.call(v2PreviewClient, signedV2);
+assert.equal(planV2.status, "preview");
+assert.equal(planV2.proposalId, v2Id);
+assert.equal(planV2.title, v2Observation.title);
+assert.equal(previewReads, 1);
+console.log("PASS: RhoGov v2 validates before group read and previews exact policy without a write");

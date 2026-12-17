@@ -14,6 +14,7 @@
 import * as core from "./rgov-core.js";
 import { opening, archiveCharter, auditVote, frozenRoll } from "./charter-policy.js";
 import { observeCharterV2Issue } from "./charter-protocol-v2.js";
+import { inspectRhoGovV2ForPreview, planRhoGovV2Preview } from "./success-charter-v2.js";
 import { proposalId as charterProposalId, encodeCharterTitle,
          verifyCharterSignatures, readCharterIssue, type ExportedCharter, type CharterStatus
        } from "./success-charter";
@@ -612,6 +613,14 @@ export class Gov {
     const tally = Object.keys(issue.ballots).length * 2 > issue.voters.length
       ? await this.outcome(groupId, id) : null;
     return { ...auditVote(issue.voters, issue.ballots, tally), status: "pending" as const };
+  }
+
+  /** Validate and preview a signed v2 artifact; never submit or archive it. */
+  async previewSuccessCharterV2(artifact: unknown) {
+    const snapshot = inspectRhoGovV2ForPreview(artifact);
+    const group = await this.group(snapshot.group.id);
+    if (!group) throw new GovError("on-chain group must exist before charter preview");
+    return planRhoGovV2Preview(snapshot, group.members);
   }
 
   async successCharterStatus(groupId: string, charterHash: string): Promise<CharterStatus> {
