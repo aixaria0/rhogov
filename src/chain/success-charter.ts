@@ -1,7 +1,7 @@
 // #291 — map QuantumOS success-charter/1 into RhoGov Issue/4 without a new
 // consensus contract. Only an immutable reference goes on chain.
 // No "closed => approved" shortcut: Issue/4's result is an opener's claim.
-import { inspectReference, OPTIONS, checkLocalCopy } from "./charter-policy.js";
+import { inspectReference, OPTIONS, checkLocalCopy, assertLegacyCharterPolicy } from "./charter-policy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { blake2b } from "@noble/hashes/blake2.js";
@@ -62,6 +62,7 @@ export function parseCharterTitle(title: string): ExportedCharter {
   if (charter?.schema !== "success-charter/1" || charter?.version !== 1
       || !hex64.test(charter?.charterHash || "") || !Array.isArray(charter?.signatures)
       || !Array.isArray(charter?.members) || !charter.group?.id) throw new Error("bad charter schema");
+  assertLegacyCharterPolicy(charter);
   rejectMemberSignatureClaims(charter);
   const text=canonical(charter);
   if (/cap:room:/i.test(text) || /room[_-]?cap/i.test(text) || /"personal[_-]?(goals?|notes?|habits?)"\s*:/i.test(text))
