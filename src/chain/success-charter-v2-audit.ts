@@ -6,17 +6,19 @@ import { readRhoGovCharterPolicyV2 } from "./success-charter-v2.js";
 
 type RecordValue = Record<string, unknown>;
 type Choice = "approve" | "reject" | "abstain";
-type Snapshot = { genesisHash: string; blockHash: string };
+type Snapshot = { genesisHash: string; blockHash: string; groupUri: string; issueUri: string };
 export interface CharterV2AuditInput {
   expected: { groupId: string; charterHash: string };
-  observation: unknown; // raw, non-coerced Issue/4 observation with array roll/options
-  snapshot?: Snapshot; // where the caller independently read the observation
+  observation: unknown; // raw reference for callers without pinned evidence
+  snapshot?: Snapshot; // expected chain, block and selected contract URIs
+  issueEvidence?: unknown; // trusted pinned Issue/4 response envelope, including the record
   artifact?: unknown;
   walletEvidence?: unknown; // explicit Group/4 members with group and snapshot binding
   native?: unknown; // native observation with group, proposal and snapshot binding
 }
 
 const hex = /^[a-f0-9]{64}$/;
+const uri = /^rho:id:[a-z0-9]+$/;
 const record = (value: unknown, label: string): RecordValue => {
   if (typeof value !== "object" || value === null || Object.getPrototypeOf(value) !== Object.prototype)
     throw new Error("invalid " + label);
@@ -25,6 +27,8 @@ const record = (value: unknown, label: string): RecordValue => {
 function checkSnapshot(value: RecordValue, snapshot: Snapshot, groupId: string, label: string) {
   if (value.genesisHash !== snapshot.genesisHash || value.blockHash !== snapshot.blockHash
       || value.groupId !== groupId) throw new Error(label + " snapshot mismatch");
+  if (value.groupUri !== snapshot.groupUri || value.issueUri !== snapshot.issueUri)
+    throw new Error(label + " contract selector mismatch");
 }
 function ballots(value: unknown, roll: Set<string>) {
   const result = new Map<string, Choice>();
@@ -42,16 +46,21 @@ function ballots(value: unknown, roll: Set<string>) {
 // Requires caller-supplied snapshot provenance. This diagnostic does not
 // independently prove the selected Group/4 or Issue/4 contract identity.
 export function auditRhoGovCharterPolicyV2(input: CharterV2AuditInput) {
-  const { observation, expected, snapshot, artifact, walletEvidence } = input;
-  const observed = record(observation, "v2 charter observation");
+  const { observation, expected, snapshot, artifact, walletEvidence, issueEvidence } = input;
   // Never use the rule present in a naked reference. Validate/bind the
   // observation itself but do not inspect ballots or weights at this stage.
-  if (artifact == null || walletEvidence == null || snapshot == null) {
+  if (artifact == null || walletEvidence == null || snapshot == null || issueEvidence == null) {
     const reference = readRhoGovCharterPolicyV2(observation, null, expected, []);
     return { ...reference, diagnostic: null, reason: "signed artifact and bound wallet evidence required" } as const;
   }
-  if (!hex.test(snapshot.genesisHash) || !hex.test(snapshot.blockHash))
+  if (!hex.test(snapshot.genesisHash) || !hex.test(snapshot.blockHash) ||
+      !uri.test(snapshot.groupUri) || !uri.test(snapshot.issueUri))
     throw new Error("invalid charter audit snapshot");
+  const issue = record(issueEvidence, "pinned Issue evidence");
+  checkSnapshot(issue, snapshot, expected.groupId, "issue");
+  if (issue.proposalId !== proposalId(expected.charterHash))
+    throw new Error("issue proposal mismatch");
+  const observed = record(issue.value, "v2 charter observation");
   const wallets = record(walletEvidence, "wallet evidence");
   checkSnapshot(wallets, snapshot, expected.groupId, "wallet");
   if (!Array.isArray(wallets.members) || !wallets.members.length)
@@ -65,7 +74,7 @@ export function auditRhoGovCharterPolicyV2(input: CharterV2AuditInput) {
     seen.add(member.addr);
     return { addr: member.addr, role: member.role };
   });
-  const verified = readRhoGovCharterPolicyV2(observation, artifact, expected, members);
+  const verified = readRhoGovCharterPolicyV2(observed, artifact, expected, members);
   if (!verified.ruleVerified || !("rule" in verified) || !verified.rule)
     throw new Error("charter rule is unverified");
   const base = { status: "pending", charterHash: verified.charterHash, ruleVerified: true, rule: verified.rule } as const;

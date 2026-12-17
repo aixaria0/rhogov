@@ -16,7 +16,7 @@ const hex = (bytes: Uint8Array) => Array.from(bytes,v=>v.toString(16).padStart(2
 const address = revAddressOf(disposableKey);
 const voters = [address,revAddressOf("02".repeat(32)),revAddressOf("03".repeat(32))];
 const groupId = vector.content.group.id;
-const snapshot = { genesisHash:"a".repeat(64), blockHash:"b".repeat(64) };
+const snapshot = { genesisHash:"a".repeat(64), blockHash:"b".repeat(64), groupUri:"rho:id:groupfixture", issueUri:"rho:id:issuefixture" };
 const walletEvidence = { ...snapshot, groupId, members: voters.map((addr,i) => ({ addr, role:i===0 ? "admin" : "member" })) };
 const ballotMap = { [address]:["approve"] };
 function fixture(numerator: number, denominator: number, signatures?: string[]) {
@@ -30,7 +30,8 @@ function fixture(numerator: number, denominator: number, signatures?: string[]) 
     status:"closed",mode:"approval",options:["approve","reject","abstain"],
     voters,guests:[],rollLog:[],ballots:ballotMap };
   const native = {...snapshot,groupId,proposalId:id,mode:"approval",ballots:ballotMap,weights:{[address]:3},winner:"approve"};
-  return {expected:{groupId,charterHash},observation,snapshot,artifact,walletEvidence,native};
+  const issueEvidence = { ...snapshot, groupId, proposalId:id, value:observation };
+  return {expected:{groupId,charterHash},observation,snapshot,artifact,walletEvidence,native,issueEvidence};
 }
 
 const low = fixture(1,4);
@@ -48,7 +49,7 @@ assert.equal(equalAudit.diagnostic?.finding,"indeterminate");
 assert.match(equalAudit.diagnostic && "reason" in equalAudit.diagnostic ? (equalAudit.diagnostic.reason ?? "") : "", /quorum equality/);
 
 for(const without of [
-  {...low,artifact:null,native:{}}, {...low,walletEvidence:null,native:{}}, {...low,snapshot:undefined},
+  {...low,artifact:null,native:{}}, {...low,walletEvidence:null,native:{}}, {...low,snapshot:undefined}, {...low,issueEvidence:null},
 ]){
   const got=auditRhoGovCharterPolicyV2(without);
   assert.equal(got.status,"pending");
@@ -59,7 +60,11 @@ assert.equal(auditRhoGovCharterPolicyV2({...low,artifact:null,get native(): neve
   throw new Error("unverified artifact must not read the native observation");
 }}).diagnostic,null);
 assert.equal(auditRhoGovCharterPolicyV2({...low,native:null}).diagnostic,null);
-assert.equal(auditRhoGovCharterPolicyV2({...low,observation:{...low.observation,status:"open"}}).diagnostic,null);
+assert.equal(auditRhoGovCharterPolicyV2({...low,issueEvidence:{...low.issueEvidence,
+  value:{...low.observation,status:"open"}}}).diagnostic,null);
+assert.throws(()=>auditRhoGovCharterPolicyV2({...low,issueEvidence:{...low.issueEvidence,issueUri:"rho:id:otherissue"}}),/issue contract selector/);
+assert.throws(()=>auditRhoGovCharterPolicyV2({...low,walletEvidence:{...low.walletEvidence,groupUri:"rho:id:othergroup"}}),/wallet contract selector/);
+assert.throws(()=>auditRhoGovCharterPolicyV2({...low,native:{...low.native,issueUri:"rho:id:otherissue"}}),/native contract selector/);
 assert.throws(()=>auditRhoGovCharterPolicyV2({...low,walletEvidence:{...low.walletEvidence,blockHash:"c".repeat(64)}}),/wallet snapshot/);
 assert.throws(()=>auditRhoGovCharterPolicyV2({...low,walletEvidence:{...low.walletEvidence,members:[{addr:address,role:"member"}]}}),/authenticated admin/);
 assert.throws(()=>auditRhoGovCharterPolicyV2(fixture(1,2,low.artifact.signatures)),/wallet signature/);
@@ -69,7 +74,8 @@ assert.throws(()=>auditRhoGovCharterPolicyV2({...low,native:{...low.native,ballo
 assert.throws(()=>auditRhoGovCharterPolicyV2({...low,native:{...low.native,weights:{[address]:1.25}}}),/native weight/);
 assert.throws(()=>auditRhoGovCharterPolicyV2({...low,native:{...low.native,winner:"reject"}}),/native winner/);
 const abstention = {[address]:["abstain"]};
-const abstentionAudit = auditRhoGovCharterPolicyV2({...low,observation:{...low.observation,ballots:abstention},
+const abstentionAudit = auditRhoGovCharterPolicyV2({...low,
+  issueEvidence:{...low.issueEvidence,value:{...low.observation,ballots:abstention}},
   native:{...low.native,ballots:abstention,winner:"abstain"}});
 assert.equal(abstentionAudit.diagnostic?.finding,"indeterminate");
 console.log("PASS: authenticated v2 settings drive pending-only diagnostics; naked references never produce a tally");
