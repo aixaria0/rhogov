@@ -7,6 +7,9 @@ import { aboutIssueId, isCouncilId } from "../chain/council";
 import { Addr, Info, Loading, Modal, PLAIN, act, go, nameOf, useAsync } from "./kit";
 import { Markdown } from "./markdown";
 import { loadIssueScreen, needsCharterIssueView } from "./issue-route";
+import { resolveCharter } from "../chain/charter-policy.js";
+import { readRhoGovCharterAuditAt } from "../chain/charter-v2-pinned-audit.js";
+import TESTNET_RELEASE from "../chain/releases/testnet.json" with { type: "json" };
 
 /** Long enough for a page of context; every character is stored on chain and costs phlo. */
 const ABOUT_MAX = 5000;
@@ -131,14 +134,14 @@ function IssueRoute({ G, gid, iid }: { G: Gov; gid: string; iid: string }) {
   return (
     <Loading a={a}>{() => {
       const view = a.data!;
-      if (view.kind === "charter") return <CharterIssueView i={view.i} version={view.version} />;
+      if (view.kind === "charter") return <CharterIssueView key={view.i.title} i={view.i} version={view.version} G={G} gid={gid} />;
       if (view.kind === "missing") return <div class="empty">This vote doesn't exist. <a href="#/groups">Back to groups</a></div>;
       return <IssueView i={view.i} g={view.g} out={view.out} about={view.about} />;
     }}</Loading>
   );
 }
 
-function CharterIssueView({ i, version }: { i: Issue; version: "v2" | "unsupported" }) {
+function CharterIssueView({ G, gid, i, version }: { G: Gov; gid: string; i: Issue; version: "v2" | "unsupported" }) {
   return (
     <section class="card">
       <div class="row between">
@@ -149,12 +152,117 @@ function CharterIssueView({ i, version }: { i: Issue; version: "v2" | "unsupport
         <dt>Proposal</dt><dd><code>{i.id}</code></dd>
         <dt>Observed Issue/4 phase</dt><dd>{STATUS[i.status]?.[0] ?? "Unavailable"}</dd>
       </dl>
-      <p>{version === "v2"
-        ? "This page has not authenticated the signed rule or verified pinned electorate and tally evidence. An open or closed record is not a charter decision."
-        : "This charter reference version cannot be verified on this page."}</p>
+      {version === "v2" ? <PinnedCharterDiagnostic G={G} gid={gid} i={i} />
+        : <p>This charter reference version cannot be verified on this page.</p>}
       <p class="muted">This view is read-only. It does not run the ordinary vote tally, change the roll, accept ballots or record a result.</p>
       <a href="#/groups">Back to groups</a>
     </section>
+  );
+}
+
+type PinnedCharterAudit = Awaited<ReturnType<typeof readRhoGovCharterAuditAt>>;
+const CHARTER_V2_TITLE = "qos/charter-ref/2:";
+const PIN_HASH = /^[a-f0-9]{64}$/;
+const DIAGNOSTIC_TEXT = {
+  majority: "The approval weight meets this rule at the selected block.",
+  "no-majority": "The approval weight does not meet this rule at the selected block.",
+  "no-quorum": "Turnout does not meet the signed quorum at the selected block.",
+  indeterminate: "The selected observation does not resolve this rule.",
+} as const;
+
+function localCharterArchive(i: Issue, gid: string): { charterHash: string; artifact: unknown } {
+  const charterHash = /^success-charter-([a-f0-9]{64})$/.exec(i.id)?.[1];
+  if (!charterHash || i.gid !== gid || !i.title.startsWith(CHARTER_V2_TITLE) || i.title.length > 4096) {
+    throw new Error("Proposal or group does not match the selected charter.");
+  }
+  let reference: { hash?: unknown; locator?: unknown } | null;
+  try {
+    reference = JSON.parse(decodeURIComponent(i.title.slice(CHARTER_V2_TITLE.length)));
+  } catch {
+    throw new Error("The charter reference is unreadable.");
+  }
+  if (!reference || reference.hash !== charterHash || typeof reference.locator !== "string" ||
+      !/^urn:sha256:[a-f0-9]{64}$/.test(reference.locator)) {
+    throw new Error("The charter reference does not specify the exact signed archive.");
+  }
+  try {
+    // Local digest-checked copy only. A reference is not an instruction to fetch.
+    return { charterHash, artifact: resolveCharter(reference.locator) };
+  } catch {
+    throw new Error("This browser has no matching signed archive. The proposal remains pending.");
+  }
+}
+
+function PinnedCharterDiagnostic({ G, gid, i }: { G: Gov; gid: string; i: Issue }) {
+  // Only the already selected community can supply genesis and contract URIs.
+  const { node, chain, group, issue } = G.c;
+  const genesisHash = chain?.toLowerCase() ?? "";
+  const pinnedTestnet = node.replace(/\/+$/, "") === TESTNET_RELEASE.endpoint &&
+    genesisHash === TESTNET_RELEASE.genesisBlockHash;
+  const [networkId, setNetworkId] = useState(pinnedTestnet ? TESTNET_RELEASE.networkId : "");
+  const [shardId, setShardId] = useState(pinnedTestnet ? TESTNET_RELEASE.shardId : "");
+  const [blockHash, setBlockHash] = useState("");
+  const [running, setRunning] = useState(false);
+  const [checked, setChecked] = useState<PinnedCharterAudit | null>(null);
+  const [notice, setNotice] = useState("");
+  const chainPinned = PIN_HASH.test(genesisHash);
+  const ready = chainPinned && !!networkId.trim() && !!shardId.trim() &&
+    PIN_HASH.test(blockHash.trim().toLowerCase());
+
+  async function checkSelectedBlock() {
+    if (running || !ready) return;
+    setChecked(null);
+    setNotice("");
+    let archived: ReturnType<typeof localCharterArchive>;
+    try {
+      archived = localCharterArchive(i, gid);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "The signed archive could not be read.");
+      return;
+    }
+    setRunning(true);
+    try {
+      setChecked(await readRhoGovCharterAuditAt({
+        nodeUrl: node, networkId: networkId.trim(), shardId: shardId.trim(), genesisHash,
+        blockHash: blockHash.trim().toLowerCase(), groupUri: group, issueUri: issue,
+        groupId: gid, charterHash: archived.charterHash,
+      }, archived.artifact));
+    } catch {
+      setNotice("The selected chain, block or signed evidence could not be verified. No diagnostic or result was recorded.");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  const finding = checked?.diagnostic?.finding;
+  const rule = checked && "rule" in checked ? checked.rule : undefined;
+  const reason = checked && "reason" in checked && typeof checked.reason === "string" ? checked.reason : "";
+  return (
+    <div class="stack">
+      <h2>Check a pinned block</h2>
+      <p class="muted">Uses this browser’s signed archive and the selected community only. This check cannot verify the room’s wallet-to-anchor binding, historical opening membership, close-time weights or finality.</p>
+      {!chainPinned ? <p class="warn">The selected community has no saved genesis pin. Verification remains pending.</p> : (
+        <form class="stack" onSubmit={(e) => { e.preventDefault(); void checkSelectedBlock(); }}>
+          <label class="field">Network ID<input value={networkId} disabled={running} onInput={(e) => { setNetworkId(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
+          <label class="field">Shard ID<input value={shardId} disabled={running} onInput={(e) => { setShardId(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
+          <label class="field">Selected block hash<input value={blockHash} disabled={running} spellcheck={false} onInput={(e) => { setBlockHash(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
+          <button type="submit" disabled={!ready || running}>{running ? "Checking…" : "Check signed policy"}</button>
+        </form>
+      )}
+      <div aria-live="polite">
+        {notice && <p class="warn">{notice}</p>}
+        {checked && <>
+          <p>{checked.ruleVerified
+            ? "Archived wallet signatures match the Group/4 roles observed at this block."
+            : "The signed rule could not be authenticated against the selected observation."}</p>
+          {rule && <p>Signed rule: <code>{rule.id}</code>{rule.settings.quorum &&
+            ` (quorum ${rule.settings.quorum.numerator}/${rule.settings.quorum.denominator})`}.</p>}
+          {finding && <p><b>Read-only diagnostic:</b> {DIAGNOSTIC_TEXT[finding]}</p>}
+          {reason && <p class="muted">{reason}</p>}
+          <p class="muted">This is a check of the selected block’s state, not a charter decision.</p>
+        </>}
+      </div>
+    </div>
   );
 }
 
