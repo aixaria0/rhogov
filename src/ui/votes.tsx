@@ -7,7 +7,7 @@ import { aboutIssueId, isCouncilId } from "../chain/council";
 import { Addr, Info, Loading, Modal, PLAIN, act, go, nameOf, useAsync } from "./kit";
 import { Markdown } from "./markdown";
 import { loadIssueScreen, needsCharterIssueView } from "./issue-route";
-import { resolveCharter } from "../chain/charter-policy.js";
+import { readSelectedCharterArchive, type CharterArchiveInput } from "./charter-archive-input";
 import { readRhoGovCharterAuditAt } from "../chain/charter-v2-pinned-audit.js";
 import TESTNET_RELEASE from "../chain/releases/testnet.json" with { type: "json" };
 
@@ -170,7 +170,7 @@ const DIAGNOSTIC_TEXT = {
   indeterminate: "The selected observation does not resolve this rule.",
 } as const;
 
-function localCharterArchive(i: Issue, gid: string): { charterHash: string; artifact: unknown } {
+function charterArchiveLocator(i: Issue, gid: string): { charterHash: string; locator: string } {
   const charterHash = /^success-charter-([a-f0-9]{64})$/.exec(i.id)?.[1];
   if (!charterHash || i.gid !== gid || !i.title.startsWith(CHARTER_V2_TITLE) || i.title.length > 4096) {
     throw new Error("Proposal or group does not match the selected charter.");
@@ -185,12 +185,7 @@ function localCharterArchive(i: Issue, gid: string): { charterHash: string; arti
       !/^urn:sha256:[a-f0-9]{64}$/.test(reference.locator)) {
     throw new Error("The charter reference does not specify the exact signed archive.");
   }
-  try {
-    // Local digest-checked copy only. A reference is not an instruction to fetch.
-    return { charterHash, artifact: resolveCharter(reference.locator) };
-  } catch {
-    throw new Error("This browser has no matching signed archive. The proposal remains pending.");
-  }
+  return { charterHash, locator: reference.locator };
 }
 
 function PinnedCharterDiagnostic({ G, gid, i }: { G: Gov; gid: string; i: Issue }) {
@@ -202,33 +197,45 @@ function PinnedCharterDiagnostic({ G, gid, i }: { G: Gov; gid: string; i: Issue 
   const [networkId, setNetworkId] = useState(pinnedTestnet ? TESTNET_RELEASE.networkId : "");
   const [shardId, setShardId] = useState(pinnedTestnet ? TESTNET_RELEASE.shardId : "");
   const [blockHash, setBlockHash] = useState("");
+  const [archiveSource, setArchiveSource] = useState<CharterArchiveInput["kind"]>("browser");
+  const [pastedArchive, setPastedArchive] = useState("");
+  const [archiveFile, setArchiveFile] = useState<File | null>(null);
   const [running, setRunning] = useState(false);
   const [checked, setChecked] = useState<PinnedCharterAudit | null>(null);
   const [notice, setNotice] = useState("");
   const chainPinned = PIN_HASH.test(genesisHash);
   const ready = chainPinned && !!networkId.trim() && !!shardId.trim() &&
-    PIN_HASH.test(blockHash.trim().toLowerCase());
+    PIN_HASH.test(blockHash.trim().toLowerCase()) &&
+    (archiveSource === "browser" || (archiveSource === "paste" ? !!pastedArchive : !!archiveFile));
 
   async function checkSelectedBlock() {
     if (running || !ready) return;
     setChecked(null);
     setNotice("");
-    let archived: ReturnType<typeof localCharterArchive>;
-    try {
-      archived = localCharterArchive(i, gid);
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : "The signed archive could not be read.");
-      return;
-    }
+    const source: CharterArchiveInput | null = archiveSource === "browser" ? { kind: "browser" } :
+      archiveSource === "paste" ? { kind: "paste", text: pastedArchive } :
+      archiveFile ? { kind: "file", file: archiveFile } : null;
+    if (!source) return;
     setRunning(true);
     try {
-      setChecked(await readRhoGovCharterAuditAt({
-        nodeUrl: node, networkId: networkId.trim(), shardId: shardId.trim(), genesisHash,
-        blockHash: blockHash.trim().toLowerCase(), groupUri: group, issueUri: issue,
-        groupId: gid, charterHash: archived.charterHash,
-      }, archived.artifact));
-    } catch {
-      setNotice("The selected chain, block or signed evidence could not be verified. No diagnostic or result was recorded.");
+      let reference: ReturnType<typeof charterArchiveLocator>;
+      let artifact: unknown;
+      try {
+        reference = charterArchiveLocator(i, gid);
+        artifact = await readSelectedCharterArchive(reference.locator, source);
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : "The signed archive could not be read.");
+        return;
+      }
+      try {
+        setChecked(await readRhoGovCharterAuditAt({
+          nodeUrl: node, networkId: networkId.trim(), shardId: shardId.trim(), genesisHash,
+          blockHash: blockHash.trim().toLowerCase(), groupUri: group, issueUri: issue,
+          groupId: gid, charterHash: reference.charterHash,
+        }, artifact));
+      } catch {
+        setNotice("The selected chain, block or signed evidence could not be verified. No diagnostic or result was recorded.");
+      }
     } finally {
       setRunning(false);
     }
@@ -240,9 +247,29 @@ function PinnedCharterDiagnostic({ G, gid, i }: { G: Gov; gid: string; i: Issue 
   return (
     <div class="stack">
       <h2>Check a pinned block</h2>
-      <p class="muted">Uses this browser’s signed archive and the selected community only. This check cannot verify the room’s wallet-to-anchor binding, historical opening membership, close-time weights or finality.</p>
+      <p class="muted">Uses the exact signed V2 archive and the selected community only. This check cannot verify the room’s wallet-to-anchor binding, historical opening membership, close-time weights or finality.</p>
       {!chainPinned ? <p class="warn">The selected community has no saved genesis pin. Verification remains pending.</p> : (
         <form class="stack" onSubmit={(e) => { e.preventDefault(); void checkSelectedBlock(); }}>
+          <label class="field">Signed archive
+            <select value={archiveSource} disabled={running} onChange={(e) => {
+              const kind = e.currentTarget.value;
+              if (kind !== "browser" && kind !== "paste" && kind !== "file") return;
+              setArchiveSource(kind); setPastedArchive(""); setArchiveFile(null); setChecked(null); setNotice("");
+            }}>
+              <option value="browser">Existing browser archive</option>
+              <option value="paste">Paste canonical JSON</option>
+              <option value="file">Open local JSON file</option>
+            </select>
+          </label>
+          {archiveSource === "paste" && <label class="field">Exact canonical archive JSON
+            <textarea rows={5} value={pastedArchive} spellcheck={false} disabled={running}
+              onInput={(e) => { setPastedArchive(e.currentTarget.value); setChecked(null); setNotice(""); }} />
+          </label>}
+          {archiveSource === "file" && <label class="field">Exact signed JSON archive (up to 5 MiB)
+            <input type="file" accept=".json,application/json,text/plain" disabled={running}
+              onChange={(e) => { setArchiveFile(e.currentTarget.files?.[0] ?? null); setChecked(null); setNotice(""); }} />
+          </label>}
+          {archiveSource !== "browser" && <p class="muted">The input stays in this tab; it is not uploaded or stored.</p>}
           <label class="field">Network ID<input value={networkId} disabled={running} onInput={(e) => { setNetworkId(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
           <label class="field">Shard ID<input value={shardId} disabled={running} onInput={(e) => { setShardId(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
           <label class="field">Selected block hash<input value={blockHash} disabled={running} spellcheck={false} onInput={(e) => { setBlockHash(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
