@@ -117,3 +117,12 @@ console.log("PASS: shared rehashed and wallet-authorized private-field vectors r
 import * as policyModule from "../src/chain/charter-policy.js";
 import {checkPolicy} from "../contract/check-charter-policy.mjs";
 checkPolicy(policyModule, charter);
+
+import { checkCharterRuleProposal } from "../contract/check-charter-rule-v1-proposal.mjs";
+checkCharterRuleProposal(vector.content, (hash: string) => {
+  const input = new TextEncoder().encode("qos:success-charter/1:handoff\n" + hash + "\n" + anchor);
+  const sig = secp256k1.sign(sha256(input), key, { prehash: false, format: "compact" });
+  return "sc1:" + anchor + ":" + toHex(pub) + ":" + toHex(sig);
+}, (artifact: ExportedCharter) => {
+  verifyCharterSignatures(artifact, group);
+});
