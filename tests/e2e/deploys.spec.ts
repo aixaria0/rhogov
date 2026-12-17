@@ -1,5 +1,6 @@
 // #39: never invite a repeat that could happen twice.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { APP, onboard, person, settle } from "./helpers";
 
 test("a deploy the node refuses without a reason, but carried anyway, is found and finished", async ({ browser }) => {

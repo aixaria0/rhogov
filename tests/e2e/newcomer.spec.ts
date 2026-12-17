@@ -1,7 +1,8 @@
 // A newcomer with nothing: a fresh key, test REV from the node's faucet, then a
 // community, a group and a vote. Needs a dev-mode node with a faucet (the
 // playground is one):  RHOGOV_NODE=https://playground.rhobot.net npm run test:e2e -- newcomer
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { APP, NODE, open, person, settle } from "./helpers";
 
 test("a newcomer goes from nothing to a decision", async ({ browser }) => {
