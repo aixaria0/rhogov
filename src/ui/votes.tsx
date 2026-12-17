@@ -1,11 +1,12 @@
 // votes.tsx — issues: create, cast (approval or ranked), and see the node's weighted result.
 import { useEffect, useState } from "preact/hooks";
-import { type Group, type Issue, type Outcome, isMemberOf, makeId, q, qList, qSet, readRecord } from "../chain/gov";
+import { type Gov, type Group, type Issue, type Outcome, isMemberOf, makeId, q, qList, qSet, readRecord } from "../chain/gov";
 import { gov, myAddr } from "../state";
 import { DelegateModal, learnFrom } from "./groups";
 import { aboutIssueId, isCouncilId } from "../chain/council";
 import { Addr, Info, Loading, Modal, PLAIN, act, go, nameOf, useAsync } from "./kit";
 import { Markdown } from "./markdown";
+import { loadIssueScreen, needsCharterIssueView } from "./issue-route";
 
 /** Long enough for a page of context; every character is stored on chain and costs phlo. */
 const ABOUT_MAX = 5000;
@@ -16,10 +17,23 @@ const STATUS: Record<Issue["status"], [string, string]> = {
   closed: ["Closed", ""],
 };
 
+const ordinaryIssueHref = (gid: string, iid: string) => `/v/${encodeURIComponent(gid)}/${encodeURIComponent(iid)}`;
 export const issueHref = (gid: string, iid: string) =>
-  isCouncilId(gid) ? `/c/${encodeURIComponent(gid)}/d/${encodeURIComponent(iid)}` : `/v/${encodeURIComponent(gid)}/${encodeURIComponent(iid)}`;
+  isCouncilId(gid) ? `/c/${encodeURIComponent(gid)}/d/${encodeURIComponent(iid)}` : ordinaryIssueHref(gid, iid);
 
 export function IssueCard({ i, g }: { i: Issue; g?: Group }) {
+  if (needsCharterIssueView(i.title, i.id)) {
+    // Charter cards never present a plain Issue/4 winner or solicit generic votes.
+    return (
+      <div class="card click" onClick={() => go(ordinaryIssueHref(i.gid, i.id))}>
+        <div class="row between">
+          <h3 style={{ margin: 0 }}>Charter proposal</h3>
+          <span class="badge warn">Pending verification</span>
+        </div>
+        <small class="muted">{g?.name ?? i.gid}</small>
+      </div>
+    );
+  }
   const me = myAddr.value;
   const voted = !!me && !!i.ballots[me];
   const onRoll = !!me && (i.voters.includes(me) || i.guests.includes(me));
@@ -48,8 +62,10 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
   const [opts, setOpts] = useState<string[]>(["", ""]);
   const [mode, setMode] = useState<"approval" | "ranked">("approval");
   const clean = [...new Set(opts.map((o) => o.trim()).filter(Boolean))];
-  const ok = title.trim() && clean.length >= 2 && about.length <= ABOUT_MAX;
+  const reservedTitle = needsCharterIssueView(title.trim());
+  const ok = title.trim() && !reservedTitle && clean.length >= 2 && about.length <= ABOUT_MAX;
   const create = async () => {
+    if (!ok) return;
     const iid = makeId(title);
     onClose();
     const roll = g.members.map((m) => m.addr);
@@ -69,6 +85,7 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
       actions={<><button onClick={onClose}>Cancel</button><button class="primary" disabled={!ok} onClick={create}>Open vote</button></>}>
       <div class="stack">
         <label class="field">Question<input autoFocus value={title} placeholder="e.g. Which venue for the spring meetup?" onInput={(e) => setTitle((e.target as HTMLInputElement).value)} /></label>
+        {reservedTitle && <p class="warn small">This title is reserved for a charter proposal, not an ordinary vote.</p>}
         <label class="field">Description <span class="muted small">(optional)</span>
           <span class="hint">Background, links, what people need to know. **bold**, *italic*, lists and https links work. It's stored on chain with the vote, in plain text anyone can read, and it can't be edited once the vote is open.</span>
           <textarea rows={5} value={about} onInput={(e) => setAbout((e.target as HTMLTextAreaElement).value)} />
@@ -100,18 +117,44 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
 
 export function IssueScreen({ gid, iid }: { gid: string; iid: string }) {
   const G = gov.value!;
+  // Do not retain the previous route's generic action panel while identifying this record.
+  const key = JSON.stringify([G.c.node, G.c.chain, G.c.group, G.c.issue, gid, iid]);
+  return <IssueRoute key={key} G={G} gid={gid} iid={iid} />;
+}
+
+function IssueRoute({ G, gid, iid }: { G: Gov; gid: string; iid: string }) {
   const a = useAsync(async () => {
-    const [i, g, out, about] = await Promise.all([G.issue(iid), G.group(gid), G.outcome(gid, iid), G.issue(aboutIssueId(iid)).catch(() => null)]);
-    if (g) learnFrom([g], { community: G.c, addr: myAddr.value ?? "" });
-    // Only the opener's description counts: anyone could open an issue under that id.
-    return { i, g, out, about: about && i && about.by === i.by ? about.title : "" };
-  }, [G.c.issue, gid, iid]);
+    const view = await loadIssueScreen(G, gid, iid);
+    if (view.kind === "ordinary") learnFrom([view.g], { community: G.c, addr: myAddr.value ?? "" });
+    return view;
+  }, [gid, iid]);
   return (
     <Loading a={a}>{() => {
-      const { i, g, out, about } = a.data!;
-      if (!i || !g) return <div class="empty">This vote doesn't exist. <a href="#/groups">Back to groups</a></div>;
-      return <IssueView i={i} g={g} out={out} about={about} />;
+      const view = a.data!;
+      if (view.kind === "charter") return <CharterIssueView i={view.i} version={view.version} />;
+      if (view.kind === "missing") return <div class="empty">This vote doesn't exist. <a href="#/groups">Back to groups</a></div>;
+      return <IssueView i={view.i} g={view.g} out={view.out} about={view.about} />;
     }}</Loading>
+  );
+}
+
+function CharterIssueView({ i, version }: { i: Issue; version: "v2" | "unsupported" }) {
+  return (
+    <section class="card">
+      <div class="row between">
+        <h1 style={{ margin: 0 }}>Charter proposal</h1>
+        <span class="badge warn">Pending verification</span>
+      </div>
+      <dl>
+        <dt>Proposal</dt><dd><code>{i.id}</code></dd>
+        <dt>Observed Issue/4 phase</dt><dd>{STATUS[i.status]?.[0] ?? "Unavailable"}</dd>
+      </dl>
+      <p>{version === "v2"
+        ? "This page has not authenticated the signed rule or verified pinned electorate and tally evidence. An open or closed record is not a charter decision."
+        : "This charter reference version cannot be verified on this page."}</p>
+      <p class="muted">This view is read-only. It does not run the ordinary vote tally, change the roll, accept ballots or record a result.</p>
+      <a href="#/groups">Back to groups</a>
+    </section>
   );
 }
 
