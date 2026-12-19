@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { Gov, GovError } from "../src/chain/gov";
+import type { InstallJournal } from "../src/chain/community-install";
 import { chamberBallots } from "../src/chain/council";
 import { revAddressOf } from "../src/chain/keys";
 import { RNode } from "../src/chain/node";
@@ -20,7 +21,19 @@ const a = revAddressOf(aliceKey), b = revAddressOf(bobKey), c = revAddressOf(car
 // D-1 nodes bind deploy signatures to the chain's genesis, so carry it into every write.
 const genesis = await new RNode(node).genesis();
 assert.ok(genesis, "The fixture node has no block-zero genesis.");
-const refs = await Gov.install(node, aliceKey, undefined, { genesis });
+const installProgress: InstallJournal[] = [];
+const refs = await Gov.install(node, aliceKey, undefined, {
+  genesis,
+  save: entry => { installProgress.push(structuredClone(entry)); },
+});
+assert.deepEqual(installProgress.map(entry => [!!entry.first, !!entry.initial, !!entry.second]), [
+  [true, false, false], [true, true, false], [true, true, true],
+]);
+assert.notEqual(installProgress[2].first, installProgress[2].second, "Each install stage needs its own receipt.");
+assert.equal(installProgress[2].initial?.inbox, refs.inbox);
+assert.equal(installProgress[2].initial?.group, refs.group);
+assert.match(refs.issue, /^rho:id:[a-z0-9]+$/);
+console.log("PASS: two-step D-1 installation, distinct receipts, and all three contract references");
 const community = { name: "Sealed Council fixtures", node, chain: genesis, ...refs };
 const alice = new Gov(community, () => aliceKey);
 const bob = new Gov(community, () => bobKey);
@@ -124,9 +137,18 @@ console.log("PASS: commitment use rechecks the signed withdrawal at write time a
 const gid = "council-fixture.users";
 assert.ok(await alice.supportsVoluntaryExit());
 await alice.createGroup(gid, "Fixture users", "invite");
+// One ordinary read immediately after creation localizes the D-1 read-budget
+// failure without replacing the original post-decline assertion.
+try {
+  const created = await alice.group(gid);
+  console.log("DIAG: fresh Group/5 read", created ? "present" : "absent");
+} catch (error) {
+  console.log("DIAG: fresh Group/5 read failed:", (error as Error).message);
+}
 await bob.askToJoin(gid, "Bob");
 await alice.invite(gid, b);
 await carol.declineInvitation(gid);
+console.log("DIAG: reading Group/5 after invitation and decline");
 assert.deepEqual((await alice.group(gid))?.invited, [b]);
 await bob.declineInvitation(gid);
 assert.deepEqual((await alice.group(gid))?.invited, []);
