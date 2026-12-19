@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { filterPeople, resolvePerson, suggestNames } from "../chain/people";
 import { Gov, GovError, ReviewDeclined, type Community } from "../chain/gov";
 import { NodeError, RNode, StillUnknown, type Tick } from "../chain/node";
+import { chainFailure } from "../chain/errors";
 import { REFUSED, ReceiptRefused, forgetPending, keepPending, pendingFor, pendingWrites, writeId, type PendingWrite } from "./pending-writes";
 export { forgetPending, pendingWrites, type PendingWrite } from "./pending-writes";
 import { active, addCommunity, addressBook, communities, forceTick, gov, removeCommunity, setActive, nameNotes, learnListed, learnNames, myAddr, refresh, refreshTick, reviewBeforeSign } from "../state";
@@ -391,24 +392,29 @@ const clock = (at: number | null) => (at == null ? "an earlier read" : new Date(
 export function ChainError({ error, retry, retrying = false }: { error: string; retry: () => void; retrying?: boolean }) {
   const c = active.value;
   const [moving, setMoving] = useState(false);
-  const unreachable = /can't reach the node|failed to fetch|no answer in|network/i.test(error);
+  const failure = chainFailure(error);
   const others = communities.value.filter((x) => x.group !== c?.group);
   if (!c) return <div class="callout danger"><b>Couldn't read the chain.</b> {error} <button class="small" onClick={retry}>Retry</button></div>;
   return (
     <div class="callout danger stack">
       <b>Couldn't read the chain for {c.name}.</b>
       <span class="small">
-        {unreachable
-          ? <>Its network, <span class="mono">{c.node}</span>, isn't answering. It may be down for a moment, or it may have moved (a local node restarted on another port, say).</>
-          : <>Its network, <span class="mono">{c.node}</span>, answered, but {c.name}'s contracts didn't. They may not exist on this network (a reset test network loses everything), or the community was entered with a wrong address.</>}
+        {failure === "busy"
+          ? <>Its network, <span class="mono">{c.node}</span>, answered but is refusing reads right now because it is under resource pressure. That is temporary, and it does not mean {c.name}'s contracts are gone. Wait a moment and press Retry.</>
+          : failure === "unreachable"
+            ? <>Its network, <span class="mono">{c.node}</span>, isn't answering. It may be down for a moment, or it may have moved (a local node restarted on another port, say).</>
+            : <>Its network, <span class="mono">{c.node}</span>, answered, but {c.name}'s contracts didn't. They may not exist on this network (a reset test network loses everything), or the community was entered with a wrong address.</>}
       </span>
       <span class="small muted">The node said: {error}</span>
       <div class="row wrap">
         <button class="small" disabled={retrying} onClick={retry}>{retrying ? <><Spinner /> Retrying…</> : "Retry"}</button>
-        <button class="small" onClick={() => setMoving(true)}>Change network address</button>
+        {/* A node under memory pressure is the wrong moment to change or forget the
+            community: its contracts are untouched, and either action would discard a
+            healthy record over a condition that clears in seconds. */}
+        {failure !== "busy" && <button class="small" onClick={() => setMoving(true)}>Change network address</button>}
         {others.map((x) => <button class="small" onClick={() => { setActive(x.group); go("/"); }}>Switch community: {x.name}</button>)}
         <button class="small" onClick={() => go("/welcome")}>Join or start another community</button>
-        <button class="small danger" onClick={() => { if (confirm(`Forget ${c.name} in this browser? Nothing on chain changes; you can rejoin with its invite link.`)) { removeCommunity(c); go(communities.value.length ? "/" : "/welcome"); } }}>Forget {c.name}</button>
+        {failure !== "busy" && <button class="small danger" onClick={() => { if (confirm(`Forget ${c.name} in this browser? Nothing on chain changes; you can rejoin with its invite link.`)) { removeCommunity(c); go(communities.value.length ? "/" : "/welcome"); } }}>Forget {c.name}</button>}
       </div>
       <span class="small muted">Still stuck? <b>Help → Report a problem</b> (in the menu) sends us what rhogov knows, including this error.</span>
       {moving && <MoveNode c={c} onClose={() => setMoving(false)} onMoved={retry} />}

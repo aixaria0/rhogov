@@ -1,6 +1,7 @@
 // A vote's description (#94, #84): written in the Markdown subset, stored with the
 // vote, shown on its page with working links and nothing that runs.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("a vote carries a description with links", async ({ browser }) => {

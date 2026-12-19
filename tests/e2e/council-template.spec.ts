@@ -2,7 +2,8 @@
 // before signing, created in two deploys; a "later" council created from its
 // parent's page when needed; and the structure exported back as a template.
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("the rholo template creates a network council and its issue councils when needed", async ({ browser }) => {
@@ -22,11 +23,13 @@ test("the rholo template creates a network council and its issue councils when n
   await modal.getByRole("button", { name: "Start from the rholo template" }).click();
   await expect(modal.getByText("Creates now")).toBeVisible();
   await expect(modal.getByText("Later, when first needed")).toBeVisible();
+  await expect(modal.getByLabel("Council charter")).toContainText("explicit, revocable consent");
   await expect(modal.getByText(/^Treasury, under rholo Network Council/)).toBeVisible();
   await modal.getByRole("button", { name: "Create council" }).click();
   await settle(alice);
 
   await expect(alice.getByRole("heading", { name: "rholo Network Council" })).toBeVisible();
+  await expect(alice.getByLabel("Council charter")).toContainText("Charter v1");
   const network = await alice.evaluate(() => location.hash);
   await open(alice, network + "/stakeholders");
   for (const g of ["Validators", "Developers", "Users", "Token holders", "Service providers", "Governance stewards", "Regulators (advisory)"])
@@ -46,6 +49,7 @@ test("the rholo template creates a network council and its issue councils when n
   await settle(alice);
   await expect(alice.getByRole("heading", { name: "Treasury" })).toBeVisible();
   await expect(alice.getByText("Part of rholo Network Council.")).toBeVisible();
+  await expect(alice.getByLabel("Council charter")).toContainText("explicit, revocable opt-in");
 
   await open(alice, network);
   const listed = alice.locator(".card", { hasText: "Councils under this one" });
@@ -56,6 +60,11 @@ test("the rholo template creates a network council and its issue councils when n
   const [download] = await Promise.all([alice.waitForEvent("download"), alice.getByRole("button", { name: "Export as a template" }).click()]);
   const def = JSON.parse(await readFile((await download.path())!, "utf8"));
   expect(def.kind).toBe("rhogov-council-definition");
+  expect(def.charter).toMatchObject({
+    version: "1",
+    clause: expect.stringContaining("explicit, revocable consent"),
+    outcomeRule: expect.stringContaining("explicit, revocable opt-in"),
+  });
   const treasury = def.councils.find((c: any) => c.slug === "rholo-treasury");
   expect(treasury.parent).toBe("rholo-network");
   expect(treasury.later).toBeUndefined();
