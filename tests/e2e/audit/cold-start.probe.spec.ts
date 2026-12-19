@@ -1,10 +1,12 @@
+import { closeTestContext } from "../explore-lifecycle";
 // cold-start.probe.spec.ts — entry state S2: a real key, a real community, and
 // nothing in it. Personas: the impatient clicker (P-B) and the non-crypto user (P-E).
 //
 // EXPECTED RED. Each probe below asserts the behaviour a first-time user needs and
 // fails until the finding it names (CS-nnn, docs/audit/cold-start-protocol.md) is
 // fixed. A red here is a finding, not a broken test.   npm run test:audit
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "../fixtures";
 import { coldStart, firstGroupAndVote, jargonHits, onboard, open, person, settle, visibleText } from "../helpers-audit";
 
 // NOT .serial: an audit must enumerate every finding, and serial mode aborts a file
@@ -20,7 +22,7 @@ test.describe("cold start with an empty community (S2)", () => {
     page = await person(browser, "coldstart");
     invite = await coldStart(page, "Alice");
   });
-  test.afterAll(async () => { await page.context().close(); });
+  test.afterAll(async () => { await closeTestContext(page.context()); });
 
   test("P1 — Home says what rhogov is for [CS-001]", async () => {
     await open(page, "#/");
@@ -60,7 +62,7 @@ test.describe("cold start with an empty community (S2)", () => {
     await open(bob, groupHash);
     await bob.getByRole("button", { name: "Join group" }).first().click();
     await settle(bob);
-    await bob.context().close();
+    await closeTestContext(bob.context());
   });
 
   test("P4 — no unglossed jargon on the cold-start screens [CS-004]", async () => {

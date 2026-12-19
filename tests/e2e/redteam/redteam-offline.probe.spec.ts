@@ -6,7 +6,8 @@
 //
 // No community is installed and no third-party link is opened: these read the app's own copy
 // and its handling of a forged invite link.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "../fixtures";
 import { APP, NODE, forgeInvite, makeInvite, visibleText } from "../helpers-redteam";
 
 // Scenario T1 — a hostile node named by a forwarded invite link. Rungs RA and RC.

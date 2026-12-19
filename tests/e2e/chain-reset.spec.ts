@@ -1,6 +1,7 @@
 // A network restarted from a new genesis (#89): rhogov says so, keeps what the
 // browser held from the old chain apart, and carries your identity over.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { APP, KEYS, NODE, person, settle, startCommunity } from "./helpers";
 
 const ALICE = "1111bn92xHbttqWHEXqD8PiykFxgeUjizzquT6JRePj2pAoHFAuiK";
