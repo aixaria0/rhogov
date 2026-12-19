@@ -44,6 +44,7 @@ export interface MergeVerdict {
   minorities: string[];
   objections: { member: string; candidate: string; reason: string }[];
   participation: MergeParticipation;
+  excluded: string[];
   reason: string;
 }
 const hash = /^[0-9a-f]{64}$/;
@@ -79,8 +80,8 @@ export function evaluateWikiMerge(rule: MergeRule, x: MergeSnapshot): MergeVerdi
   const scores = Object.fromEntries(candidates.map(c => [c, 0]));
   let participation: MergeParticipation = { responded: [], consented: [], objected: [], abstained: [], silent: [] };
   let recordedObjections: MergeVerdict["objections"] = [];
-  const pending = (reason: string): MergeVerdict => ({ passed: false, winner: null, scores, minorities: candidates, objections: recordedObjections, participation, reason });
-  const passed = (winner: string): MergeVerdict => ({ passed: true, winner, scores, minorities: candidates.filter(c => c !== winner), objections: recordedObjections, participation, reason: "rule satisfied" });
+  const pending = (reason: string): MergeVerdict => ({ passed: false, winner: null, scores, minorities: candidates, objections: recordedObjections, participation, excluded: [], reason });
+  const passed = (winner: string): MergeVerdict => ({ passed: true, winner, scores, minorities: candidates.filter(c => c !== winner), objections: recordedObjections, participation, excluded: [], reason: "rule satisfied" });
   if (!x.complete) return pending("incomplete evidence");
   if (x.hold) return pending("facilitator hold");
   if (!candidates.length || !unique(candidates) || candidates.some(c => !hash.test(c)) ||

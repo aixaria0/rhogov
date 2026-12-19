@@ -8,6 +8,7 @@ on:
       - 'src/ui/council.tsx'
       - 'src/chain/**'
       - 'tests/fedwiki*.test.ts'
+      - 'tests/wiki-*.ts'
       - 'tests/e2e/fedwiki.spec.ts'
       - 'tests/interop/**'
       - 'playwright.fedwiki.config.ts'
@@ -56,6 +57,8 @@ jobs:
             sleep 2
           done
           cat rnode.log; exit 1
+      - name: Verify pinned native trust and delegation evidence
+        run: npx tsx tests/wiki-evidence-chain.ts
       - run: npm run build
       - run: npm run test:e2e -- fedwiki.spec.ts
         env: { RHOGOV_NODE: "http://127.0.0.1:40403" }

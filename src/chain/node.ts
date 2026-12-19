@@ -185,6 +185,58 @@ export class RNode {
     return hash;
   }
 
+  /** Fresh finalized anchor for explicit evidence reads; no unfinalized or cached fallback. */
+  async evidenceAnchor(): Promise<string> {
+    const finalized = async (hash: string): Promise<boolean> => {
+      try {
+        return await this.request(`/api/is-finalized/${encodeURIComponent(hash)}`) === true;
+      } catch { return false; }
+    };
+    const latest = await this.request("/api/blocks/1") as { blockHash?: string }[];
+    const latestHash = Array.isArray(latest) ? latest[0]?.blockHash : undefined;
+    if (typeof latestHash === "string" && /^[0-9a-f]{64}$/i.test(latestHash) && await finalized(latestHash)) {
+      return latestHash;
+    }
+    const status = await this.status().catch(() => null);
+    const height = status?.latestBlockNumber;
+    if (typeof height === "number" && Number.isSafeInteger(height) && height >= 0) {
+      for (let end = height, tries = 0; end >= 0 && tries < 4; tries++, end -= 50) {
+        const from = Math.max(0, end - 49);
+        const blocks = await this.request(`/api/blocks/${from}/${end}`) as { blockHash?: string; blockNumber?: number }[];
+        if (Array.isArray(blocks)) {
+          const ordered = [...blocks].sort((a, b) => (b.blockNumber ?? -1) - (a.blockNumber ?? -1));
+          for (const block of ordered) {
+            const hash = block?.blockHash;
+            if (typeof hash === "string" && /^[0-9a-f]{64}$/i.test(hash) && await finalized(hash)) return hash;
+          }
+        }
+      }
+    }
+    throw new NodeError("No finalized evidence block available");
+  }
+
+  /** Strict post-state read against one specified block. Never falls back. */
+  async exploreAt(term: string, blockHash: string): Promise<RhoValue[]> {
+    if (!/^[0-9a-f]{64}$/i.test(blockHash)) throw new NodeError("Invalid evidence block hash");
+    const readOnce = async (): Promise<RhoValue[]> => {
+      const r = await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false });
+      const expr = (r as { expr?: unknown[] } | null)?.expr;
+      if (!Array.isArray(expr) || !expr.length) throw new NodeError("Missing pinned evidence response");
+      return expr.map(decode);
+    };
+    const backoff = [1000, 2000];
+    for (let attempt = 0; ; attempt++) {
+      try { return await readOnce(); }
+      catch (e) {
+        if (!(e instanceof NodeError) || !exploreAdmissionRefusal(e.message, e.httpStatus)) throw e;
+        if (attempt >= backoff.length) {
+          throw new NodeError("Node too busy to read right now. Wait a moment and try again.", e.httpStatus, { cause: e });
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, backoff[attempt] + Math.floor(Math.random() * 201)));
+      }
+    }
+  }
+
   /**
    * The hash of this node's genesis block: what tells one chain from another at
    * the same URL. A network restarted from a new genesis answers a different hash.
