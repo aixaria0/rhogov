@@ -563,6 +563,13 @@ So a missing voice shows up as missing support.
 
 ![The decision of record](images/council-record.png)
 
+After the decision closes, an eligible participant can **Opt in** to one of
+its recorded actions and name the signing key that may record use of the
+commitment. Their own key is the default. A participant can **Withdraw** until
+the executor uses it. **Record use** checks the live commitment in the same
+transaction that records use, so a response read earlier cannot authorize a
+withdrawn commitment. The decision, dissent and commitment history stay visible.
+
 **New participants.** People who join a council after a decision opened can
 read it, but can't add points, endorse or vote until the facilitator adds them.
 They see "You're waiting to be added to this decision", and who adds them.

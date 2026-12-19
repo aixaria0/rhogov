@@ -18,6 +18,7 @@ import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, use
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
 import { SealedCouncilControls } from "./sealed-council";
+import { CouncilCommitments } from "./council-commitments";
 
 const cHref = (cid: string, ...rest: string[]) => `/c/${[cid, ...rest].map(encodeURIComponent).join("/")}`;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -755,7 +756,7 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
 
       {args?.title && args.title !== i.title && <div class="card soft section"><b>Background</b><Markdown text={args.title} /></div>}
 
-      {closed && <RecordView i={i} rec={rec} args={args} />}
+      {closed && <RecordView i={i} rec={rec} args={args} canCommit={!!me && d.participants.includes(me)} />}
 
       {facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
 
@@ -959,7 +960,7 @@ function RecordModal({ i, total, onClose }: { i: Issue; total: ReturnType<typeof
   );
 }
 
-function RecordView({ i, rec, args }: { i: Issue; rec: ReturnType<typeof recordOf>; args: Issue | null }) {
+function RecordView({ i, rec, args, canCommit }: { i: Issue; rec: ReturnType<typeof recordOf>; args: Issue | null; canCommit: boolean }) {
   const dissent = (args?.options ?? []).map(decodeArg).filter((x) => x && x.side === "con" && x.option === rec.winner) as { raw: string; text: string }[];
   const endorse = (raw: string) => Object.values(args?.ballots ?? {}).filter((b) => b.includes(raw)).length;
   return (
@@ -968,6 +969,7 @@ function RecordView({ i, rec, args }: { i: Issue; rec: ReturnType<typeof recordO
       <div class="callout"><b>{rec.winner ?? "No decision"}</b></div>
       {rec.rationale && <p style={{ marginTop: ".8rem", whiteSpace: "pre-wrap" }}>{rec.rationale}</p>}
       {rec.actions && rec.actions.length > 0 && <><h3>Action items</h3><ul>{rec.actions.map((x) => <li>{x}</li>)}</ul></>}
+      {rec.actions && rec.actions.length > 0 && <CouncilCommitments issue={i} actions={rec.actions} canOffer={canCommit} />}
       {dissent.length > 0 && <><h3>Recorded dissent</h3><ul class="small">{dissent.map((x) => <li>{x.text} <span class="muted">({endorse(x.raw)} endorsed)</span></li>)}</ul></>}
       <p class="small muted">Recorded on chain by <Addr addr={i.by} avatar={false} /> from the voting power as it stood then. The combination is recomputed from live ratings and delegations, so it can read differently later with the record untouched — this is what the council decided. Ballots and arguments stay public for review.</p>
     </div>

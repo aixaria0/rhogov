@@ -58,3 +58,41 @@ assert.equal((await alice.issue(weights))?.sealed?.commitUntil, wr.commitUntil);
 assert.deepEqual((await alice.issue(weights))?.ballots[b], JSON.parse(estimate));
 assert.deepEqual((await alice.issue(args))?.options, [revealText]);
 console.log("PASS: native Council phases verify commitments, withdrawal and late closure");
+
+const decision = "fixture.decision";
+const action = "Publish the minutes";
+const token = (suffix: string) => suffix.repeat(16);
+assert.ok(await alice.supportsCouncilCommitments());
+await alice.openIssue(decision, "council-fixture", "Decision", "approval", ["Option A"], [a, b]);
+await assert.rejects(bob.offerCouncilCommitment(decision, 0, token("01"), a), /commitment needs/);
+await alice.proposeTerm(decision, '{"phase": "decided", "winner": "Option A", "actions": ["Publish the minutes"]}');
+await alice.close(decision);
+const priorResult = (await alice.issue(decision))!.results;
+await assert.rejects(alice.propose(decision, "Changed after closure"), /closed/);
+await assert.rejects(carol.offerCouncilCommitment(decision, 0, token("01"), a), /commitment needs/);
+await assert.rejects(bob.offerCouncilCommitment(decision, 1, token("01"), a), /no such Council action/);
+
+// rho-weave#3 models both withdrawal observations. Drive those paths through
+// the same Issue write that the Council uses to claim a commitment.
+await bob.offerCouncilCommitment(decision, 0, token("01"), a);
+await bob.handleCouncilCommitment(decision, "withdraw", token("01"));
+assert.equal((await alice.issue(decision))!.commitments?.find(c => c.token === token("01"))?.status, "withdrawn");
+await assert.rejects(alice.handleCouncilCommitment(decision, "use", token("01")), /no active commitment/);
+
+await bob.offerCouncilCommitment(decision, 0, token("02"), a);
+const stale = (await alice.issue(decision))!.commitments?.find(c => c.token === token("02"));
+assert.equal(stale?.status, "active");
+await assert.rejects(carol.handleCouncilCommitment(decision, "use", token("02")), /no active commitment/);
+await assert.rejects(alice.handleCouncilCommitment(decision, "withdraw", token("02")), /no active commitment/);
+await bob.handleCouncilCommitment(decision, "withdraw", token("02"));
+await assert.rejects(alice.handleCouncilCommitment(decision, "use", stale!.token), /no active commitment/);
+
+await bob.offerCouncilCommitment(decision, 0, token("03"), a);
+await alice.handleCouncilCommitment(decision, "use", token("03"));
+await assert.rejects(alice.handleCouncilCommitment(decision, "use", token("03")), /no active commitment/);
+await assert.rejects(bob.handleCouncilCommitment(decision, "withdraw", token("03")), /no active commitment/);
+const final = (await alice.issue(decision))!;
+assert.deepEqual(final.results, priorResult);
+assert.ok(final.commitments?.some(c => c.token === token("03") && c.member === b && c.executor === a && c.status === "used" && c.action === action));
+assert.deepEqual((await alice.issue(args))?.options, [revealText]);
+console.log("PASS: commitment use rechecks the signed withdrawal at write time and preserves dissent and the decision");

@@ -150,8 +150,18 @@ export interface Issue {
   ballots: Record<string, string[]>;
   results: Record<string, RhoValue>;
   sealed?: SealedRound;
+  commitments?: CouncilCommitment[];
   /** Every change to the roll, logged by Issue/4 with how many ballots were already in. Empty on older contracts. */
   rollLog: { seq: number; voters: number; ballotsBefore: number }[];
+}
+
+export interface CouncilCommitment {
+  token: string;
+  index: number;
+  action: string;
+  member: string;
+  executor: string;
+  status: "active" | "withdrawn" | "used";
 }
 
 export interface Standing {
@@ -251,6 +261,14 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
       if (i.mode === "args" && !options.includes(text)) options.push(text);
     }
   }
+  const commitments: CouncilCommitment[] = [];
+  for (const [token, raw] of Object.entries(asMap(i.commitments))) {
+    const { index, action, member, executor, status } = asMap(raw as RhoValue);
+    if (typeof action === "string" && typeof index === "number" && typeof member === "string" && typeof executor === "string"
+        && (status === "active" || status === "withdrawn" || status === "used")) {
+      commitments.push({ token, index, action, member, executor, status });
+    }
+  }
   return {
     id,
     gid: String(i.gid ?? ""),
@@ -264,6 +282,7 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     ballots,
     results: asMap(i.results),
     ...(sealed ? { sealed } : {}),
+    ...(commitments.length ? { commitments } : {}),
     rollLog: asList(i.rollLog).map((e) => asMap(e)).map((e) => ({ seq: Number(e.seq ?? 0), voters: Number(e.voters ?? 0), ballotsBefore: Number(e.ballotsBefore ?? 0) })),
   };
 }
@@ -554,6 +573,23 @@ export class Gov {
     const wire = `[${args.map((x, index) => typeof x === "string"
       ? q(action === "reveal" && index === 1 ? sealedPayload(x) : x) : String(x)).join(", ")}]`;
     return this.write(this.c.issue, "sealed", [q(iid), q(action), wire], t);
+  }
+
+  private commitmentsFeature?: Promise<boolean>;
+  supportsCouncilCommitments(): Promise<boolean> {
+    return (this.commitmentsFeature ??= this.node.explore(core.readProgram(this.c.issue, "commitmentsSupported"))
+      .then(v => v[0] === true).catch(e => { this.commitmentsFeature = undefined; throw e; }));
+  }
+
+  offerCouncilCommitment(iid: string, index: number, token: string, executor: string, t?: (s: string) => void) {
+    if (!Number.isSafeInteger(index) || index < 0 || !/^[0-9a-f]{32}$/.test(token) || !/^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(executor)) {
+      throw new GovError("Choose a recorded action and a valid executor address.");
+    }
+    return this.write(this.c.issue, "commitment", [q(iid), q("offer"), `[${index}, ${q(token)}, ${q(executor)}]`], t);
+  }
+
+  handleCouncilCommitment(iid: string, op: "withdraw" | "use", token: string, t?: (s: string) => void) {
+    return this.write(this.c.issue, "commitment", [q(iid), q(op), `[${q(token)}]`], t);
   }
 
   async issueIds(gid: string): Promise<string[]> { return asList(await this.read(this.c.issue, "issuesOf", [q(gid)])).map(String); }
