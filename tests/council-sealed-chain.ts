@@ -200,7 +200,7 @@ for (const client of [alice,bob,carol]) {
 
 const objectionIssue = "fixture.consent.objection";
 await alice.openIssue(objectionIssue, "council-fixture", "Consent proposal", "approval", ["Option A", "Option B"], [a,b,c]);
-await assert.rejects(bob.startCouncilConsent(objectionIssue, 0, 30), /consent needs/);
+await assert.rejects(bob.startCouncilConsent(objectionIssue, 0, 60), /consent needs/);
 const board = objectionIssue + ".args";
 await alice.openIssue(board, "council-fixture", "Arguments", "args", [], [a,b,c]);
 await bob.addOption(board, "Early argument");
@@ -279,8 +279,8 @@ const policy = {version:"consent-policy/1",rollPolicy:"open",reobject:true,freez
 const combinedBoard = openIssue + ".args";
 await alice.openIssue(combinedBoard,"council-fixture","Combined arguments","args",["Before combined"],[a,b,c]);
 await alice.openIssue(openIssue,"council-fixture","Open policy","approval",["Option A"],[a]);
-await assert.rejects(bob.startCouncilConsentCombined(openIssue,0,60,policy),/consent needs/);
-await alice.startCouncilConsentCombined(openIssue,0,60,policy);
+await assert.rejects(bob.startCouncilConsentCombined(openIssue,0,120,policy),/consent needs/);
+await alice.startCouncilConsentCombined(openIssue,0,120,policy);
 const opened = (await alice.issue(openIssue))!.consent!;
 assert.deepEqual(opened.policy,policy);
 assert.deepEqual(opened.openingRoll,[a]);
