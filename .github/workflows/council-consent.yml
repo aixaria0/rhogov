@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/chain/council-consent*'
-      - 'src/chain/council-workflows-rho.js'
+      - 'src/chain/rgov-core.js'
       - 'src/chain/gov.ts'
       - 'tests/council-sealed-chain.ts'
       - '.github/workflows/council-consent.yml'

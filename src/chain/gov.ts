@@ -12,9 +12,7 @@
 // "fromDeployerId"), so a write can only ever touch the caller's own row.
 
 import * as core from "./rgov-core.js";
-import type { CouncilConsent, ConsentResponseKind, ConsentEntry } from "./council-consent";
-import { installCouncilIssueProgram } from "./council-workflows-rho.js";
-import { installGroupExitProgram } from "./group-exit-rho.js";
+import { readConsentPolicy, type CouncilConsent, type ConsentResponseKind, type ConsentEntry, type ConsentPolicy, type ConsentAdmission } from "./council-consent";
 import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
@@ -205,6 +203,8 @@ function humanError(parts: string[]): string {
     "not the opener": "Only the person who opened this issue can do that.",
     "last admin": "You're this group's only admin, and others are still in it. Make someone else an admin first (Members & trust), then try again.",
     "not on the roll": "This vote isn't open to you. Ask whoever opened it to add you.",
+    "consent round frozen": "This decision is frozen for consent.",
+    "sealed round active": "This decision is frozen during the sealed round.",
     "not open": "Voting on this issue is closed.",
     closed: "This issue is closed.",
     "invite-only locker": "That inbox only accepts messages from people its owner has invited.",
@@ -278,9 +278,21 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     if (typeof author === "string" && isResponse(kind) && typeof reason === "string" && Number.isSafeInteger(height))
       history.push({ author, kind, reason: core.channelText.decode(reason), height });
   }
+  const rollHistory: ConsentAdmission[] = [];
+  for (const raw of asList(c.rollHistory)) {
+    const { author, kind, member, height, seq } = asMap(raw);
+    if (typeof author === "string" && kind === "enroll" && typeof member === "string" &&
+        Number.isSafeInteger(height) && height >= 0 && Number.isSafeInteger(seq) && seq > 0)
+      rollHistory.push({ author, kind, member, height, seq });
+  }
   const consent: CouncilConsent | undefined = typeof c.proposal === "string" && Number.isSafeInteger(c.until)
     && (c.outcome === "pending" || c.outcome === "safe-enough-to-try" || c.outcome === "objection-outstanding")
-    ? { proposal: c.proposal, until: c.until, roll: keys(c.roll), history, responses, standing, closed: c.closed === true, outcome: c.outcome } : undefined;
+    ? { proposal: c.proposal, until: c.until, roll: keys(c.roll), history, responses, standing, closed: c.closed === true, outcome: c.outcome,
+        ...(Object.hasOwn(c,"policy") ? { policy: readConsentPolicy(c.policy) } : {}),
+        ...(Object.hasOwn(c,"openingRoll") ? { openingRoll: keys(c.openingRoll) } : {}),
+        ...(Object.hasOwn(c,"rollHistory") ? { rollHistory } : {}),
+        ...(Number.isSafeInteger(c.responded) && c.responded >= 0 ? { responded:c.responded } : {}),
+        ...(Number.isSafeInteger(c.eligible) && c.eligible >= 0 ? { eligible:c.eligible } : {}) } : undefined;
   const commitments: CouncilCommitment[] = [];
   for (const [token, raw] of Object.entries(asMap(i.commitments))) {
     const { index, action, member, executor, status } = asMap(raw as RhoValue);
@@ -448,7 +460,10 @@ export class Gov {
     if (!key) throw new GovError("Set up your identity first (Account).");
     const term = forDeploy(core.writeProgram(uri, "self", verb, args));
     await gate(term, onTick);
-    return check(await this.node.deploy(term, key, { onTick }));
+    // Select the resource budget before signing. The policy-capable Issue/5
+    // shares a growing state cell across all ordinary single-issue writes.
+    const extended = uri === this.c.issue && await this.supportsConsentPolicy();
+    return check(await this.node.deploy(term, key, extended ? { onTick, phloLimit: 2_000_000 } : { onTick }));
   }
 
   /** The exact rholang a write would sign — shown to the user before signing. */
@@ -612,6 +627,27 @@ export class Gov {
   supportsCouncilConsent(): Promise<boolean> {
     return (this.consentFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentSupported"))
       .then(v => v[0] === true).catch(e => { this.consentFeature = undefined; throw e; }));
+  }
+
+  private consentPolicyFeature?: Promise<boolean>;
+  supportsConsentPolicy(): Promise<boolean> {
+    return (this.consentPolicyFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentPolicySupported"))
+      .then(v => v[0] === true).catch(e => { this.consentPolicyFeature = undefined; throw e; }));
+  }
+
+  async startCouncilConsentPolicy(iid: string, index: number, blocks: number, policy: ConsentPolicy, t?: (s: string) => void) {
+    const p = readConsentPolicy(policy);
+    if (!p || !Number.isSafeInteger(index) || index < 0 || index >= 64 ||
+        !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100)
+      throw new GovError("Choose a valid consent policy, proposal and window.");
+    if (!await this.supportsConsentPolicy()) throw new GovError("This contract cannot record the selected consent policy.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), JSON.stringify([index, blocks, p])], t);
+  }
+
+  async enrollCouncilConsent(iid: string, addr: string, t?: (s: string) => void) {
+    if (!/^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(addr)) throw new GovError("Enter a complete REV address.");
+    if (!await this.supportsConsentPolicy()) throw new GovError("This contract cannot record consent enrollment.");
+    return this.write(this.c.issue, "consent", [q(iid), q("enroll"), JSON.stringify([addr])], t);
   }
 
   startCouncilConsent(iid: string, index: number, blocks: number, t?: (s: string) => void) {
@@ -810,7 +846,7 @@ export class Gov {
   static async install(nodeUrl: string, key: string, onTick?: (s: string) => void,
     opts: { resume?: string; onSubmitted?: (sig: string, genesis: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
     const node = new RNode(nodeUrl, opts.genesis);
-    const term = forDeploy([core.installInboxProgram(), installGroupExitProgram(), installCouncilIssueProgram()].join("\n|\n"));
+    const term = forDeploy([core.installInboxProgram(), core.installCouncilGroupProgram(), core.installCouncilIssueProgram()].join("\n|\n"));
     onTick?.(opts.resume ? "Looking for the community you started earlier…" : "installing Inbox, Group and Issue…");
     if (!opts.resume) await gate(term, onTick);
     // Measured: each install uses ~390k phlo, so three fit in 2M with room to spare.

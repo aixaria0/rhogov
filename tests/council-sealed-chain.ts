@@ -38,16 +38,35 @@ await bob.sealedRound(weights, "commit", [sealedDigest(weights, r, b, n, estimat
 await bob.sealedRound(args, "commit", [sealedDigest(args, r, b, n, revealText)]);
 await carol.sealedRound(args, "commit", [sealedDigest(args, r, c, n, "An unpublished point")]);
 await carol.sealedRound(args, "withdraw", []);
-await assert.rejects(alice.addOption(args, "Early plaintext"), /voting on this issue is closed/i);
+await assert.rejects(alice.addOption(args, "Early plaintext"), /frozen during the sealed round/i);
 assert.deepEqual((await alice.issue(weights))?.ballots, {});
 assert.deepEqual((await alice.issue(args))?.options, []);
 
 async function untilHeight(height: number) {
-  for (let done = 0; done < 100; done++) {
-    if (((await alice.node.status()).latestBlockNumber ?? 0) >= height) return;
+  // Idle loopback blocks are paced at ~2 seconds. The previous 50-second
+  // total bound could expire while the node was still progressing normally.
+  const started = Date.now();
+  let lastProgress = started;
+  let highest = -1;
+  while (true) {
+    const current = (await alice.node.status()).latestBlockNumber;
+    assert.ok(typeof current === "number" && Number.isSafeInteger(current) && current >= 0,
+      "Localnet did not report a valid block height");
+    if (current >= height) {
+      console.log("HEIGHT_REACHED", JSON.stringify({ target: height, current, elapsedMs: Date.now() - started }));
+      return;
+    }
+    if (current > highest) {
+      highest = current;
+      lastProgress = Date.now();
+    }
+    const now = Date.now();
+    assert.ok(now - lastProgress < 20_000,
+      `Localnet stalled: highest=${highest}, target=${height}, no progress for ${now - lastProgress}ms`);
+    assert.ok(now - started < 180_000,
+      `Localnet deadline not reached: highest=${highest}, target=${height}, elapsed=${now - started}ms`);
     await delay(500);
   }
-  assert.fail("Localnet stopped progressing");
 }
 const wr = (await alice.issue(weights))!.sealed!, ar = (await alice.issue(args))!.sealed!;
 await untilHeight(ar.commitUntil);
@@ -143,6 +162,33 @@ assert.deepEqual((await alice.issue(args))?.options, [revealText]);
 console.log("PASS: voluntary exit removes live delegations, survives rejoin, and hands off only to a willing successor");
 
 assert.ok(await alice.supportsCouncilConsent());
+assert.ok(await alice.supportsConsentPolicy());
+// Observe the actual production client budget without overriding it.
+// Observe the selected 2M budget on the new policy-capable contract.
+// No synthetic budget or automatic resubmission in this fixture.
+for (const client of [alice,bob,carol]) {
+  const original = client.node.deploy.bind(client.node);
+  client.node.deploy = async (term, key, opts = {}) => {
+    let signature: string | undefined;
+    const clientLimit = opts.phloLimit ?? 1_000_000;
+    assert.equal(clientLimit,2_000_000,"policy-capable Issue/5 write budget");
+    const out = await original(term,key,{...opts,onSubmitted:(sig,genesis)=>{signature=sig;opts.onSubmitted?.(sig,genesis);}});
+    if (signature) {
+      const st = await (await fetch(node+"/api/v1/deploy-status/"+signature)).json();
+      const ok = st.ProcessedWithSuccess ?? st.processedWithSuccess;
+      const hash = ok?.block?.blockHash;
+      assert.match(hash ?? "",/^[0-9a-f]{64}$/i);
+      const block = await (await fetch(node+"/api/block/"+hash)).json();
+      const deploy = block.deploys?.find((d: {sig: string})=>d.sig===signature);
+      assert.ok(deploy,"missing exact deploy cost in block");
+      assert.equal(deploy.phloLimit,clientLimit);
+      assert.ok(Number.isSafeInteger(deploy.cost) && deploy.cost > 0 && deploy.cost <= clientLimit);
+      console.log("ISSUE_COST",JSON.stringify({result:out[0],cost:deploy.cost,clientLimit,block:hash,signature}));
+    }
+    return out;
+  };
+}
+
 const objectionIssue = "fixture.consent.objection";
 await alice.openIssue(objectionIssue, "council-fixture", "Consent proposal", "approval", ["Option A", "Option B"], [a,b,c]);
 await assert.rejects(bob.startCouncilConsent(objectionIssue, 0, 30), /consent needs/);
@@ -151,10 +197,11 @@ const why = 'No "rollback" evidence; 10% risk';
 await bob.respondCouncilConsent(objectionIssue, "object", why);
 await carol.respondCouncilConsent(objectionIssue, "abstain", "");
 await assert.rejects(alice.respondCouncilConsent(objectionIssue, "withdraw", ""), /invalid consent response/);
-await assert.rejects(alice.proposeTerm(objectionIssue, '{"phase":"decided","winner":"Option A"}'), /consent record is separate/);
-await assert.rejects(alice.cast(objectionIssue, ["Option A"]), /voting on this issue is closed/i);
-await assert.rejects(alice.setRoll(objectionIssue, [a]), /closed/i);
-await assert.rejects(alice.close(objectionIssue), /only the person who opened/i);
+await assert.rejects(alice.proposeTerm(objectionIssue, '{"phase":"decided","winner":"Option A"}'), /frozen for consent/i);
+await assert.rejects(alice.cast(objectionIssue, ["Option A"]), /frozen for consent/i);
+await assert.rejects(alice.setRoll(objectionIssue, [a]), /frozen for consent/i);
+await assert.rejects(alice.close(objectionIssue), /frozen for consent/i);
+await assert.rejects(bob.addOption(objectionIssue, "Late option"), /frozen for consent/i);
 const active = (await alice.issue(objectionIssue))!.consent!;
 assert.equal(active.standing[b],why);
 assert.equal(active.responses[c],"abstain");
@@ -186,3 +233,44 @@ assert.deepEqual(Object.keys(resolved.consent!.standing),[]);
 assert.deepEqual(resolved.consent?.history.map(x=>x.kind),["object","resolve","object","withdraw"]);
 assert.equal(resolved.commitments,undefined);
 console.log("PASS: native consent records preserve objections across closure, distinguish silence and abstention, and do not grant personal commitments");
+
+
+const openIssue = "fixture.consent.open-policy";
+const policy = {version:"consent-policy/1",rollPolicy:"open",reobject:true} as const;
+await alice.openIssue(openIssue,"council-fixture","Open policy","approval",["Option A"],[a]);
+await assert.rejects(bob.startCouncilConsentPolicy(openIssue,0,60,policy),/consent needs/);
+await alice.startCouncilConsentPolicy(openIssue,0,60,policy);
+const opened = (await alice.issue(openIssue))!.consent!;
+assert.deepEqual(opened.policy,policy);
+assert.deepEqual(opened.openingRoll,[a]);
+assert.deepEqual(opened.roll,[a]);
+await assert.rejects(bob.enrollCouncilConsent(openIssue,b),/unauthorized|capacity/);
+await assert.rejects(bob.respondCouncilConsent(openIssue,"object","before admission"),/ineligible/);
+await alice.enrollCouncilConsent(openIssue,b);
+await assert.rejects(alice.enrollCouncilConsent(openIssue,b),/unauthorized|capacity/);
+await assert.rejects(alice.setRoll(openIssue,[b]),/frozen for consent/i);
+await bob.respondCouncilConsent(openIssue,"abstain","");
+await bob.respondCouncilConsent(openIssue,"object","First concern");
+await bob.respondCouncilConsent(openIssue,"resolve","Resolved");
+await bob.respondCouncilConsent(openIssue,"object","New concern");
+await assert.rejects(bob.respondCouncilConsent(openIssue,"object","Overwrite"),/invalid consent response/);
+const before = (await alice.issue(openIssue))!;
+assert.deepEqual(before.voters,[a]);
+assert.deepEqual(before.consent!.openingRoll,[a]);
+assert.deepEqual([...before.consent!.roll].sort(),[a,b].sort());
+assert.equal(before.consent!.rollHistory?.length,1);
+assert.deepEqual(before.consent!.rollHistory?.map(({author,kind,member,seq})=>({author,kind,member,seq})),[{author:a,kind:"enroll",member:b,seq:1}]);
+assert.deepEqual(before.consent!.history.map(x=>x.kind),["abstain","object","resolve","object"]);
+assert.equal(before.consent!.standing[b],"New concern");
+await untilHeight(before.consent!.until);
+await carol.finishCouncilConsent(openIssue);
+const after = (await alice.issue(openIssue))!.consent!;
+assert.equal(after.outcome,"objection-outstanding");
+assert.equal(after.responded,1);
+assert.equal(after.eligible,2);
+assert.deepEqual(after.policy,policy);
+assert.deepEqual(after.openingRoll,before.consent!.openingRoll);
+assert.deepEqual(after.rollHistory,before.consent!.rollHistory);
+assert.deepEqual(after.history,before.consent!.history);
+await assert.rejects(alice.enrollCouncilConsent(openIssue,c),/unauthorized|closed|capacity/);
+console.log("PASS: typed client preserves explicit policy, immutable opening roll, admission, re-objection and effective counts at native closure");
