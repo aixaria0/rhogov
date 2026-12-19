@@ -2,6 +2,7 @@
 import { expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { test } from "./fixtures";
 import { APP, KEYS } from "./helpers";
+import { fileURLToPath } from "node:url";
 
 const c = {
   name: "Background alerts",
@@ -13,8 +14,15 @@ const c = {
 
 async function fixture(browser: Browser, permissionAnswer: "granted" | "denied"): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext();
-  await context.addInitScript(({ key, community, answer }) => {
-    if (location.protocol !== "file:") return;
+  // The product is deployed at an HTTP(S) origin. For the mocked suite, serve
+  // the exact built artifact at a stable loopback origin: file: localStorage
+  // behavior is browser-dependent. No notification choice is seeded by the test.
+  const app = APP.startsWith("file:") ? "http://127.0.0.1:41405/index.html" : APP;
+  if (APP.startsWith("file:")) {
+    await context.route(app, route => route.fulfill({ path: fileURLToPath(APP), contentType: "text/html" }));
+  }
+  await context.addInitScript(({ key, community, answer, origin }) => {
+    if (location.origin !== origin) return;
     const w = window as any;
     localStorage.setItem("rhogov:key", JSON.stringify(key));
     localStorage.setItem("rhogov:name", JSON.stringify("Alice"));
@@ -79,9 +87,9 @@ async function fixture(browser: Browser, permissionAnswer: "granted" | "denied")
       }
       return new Response("not found", { status: 404 });
     };
-  }, { key: KEYS.Alice, community: c, answer: permissionAnswer });
+  }, { key: KEYS.Alice, community: c, answer: permissionAnswer, origin: new URL(app).origin });
   const page = await context.newPage();
-  await page.goto(APP + "#/inbox");
+  await page.goto(app + "#/inbox");
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await expect(page.getByText("No new messages on chain.")).toBeVisible();
   return { context, page };
@@ -121,6 +129,7 @@ test("a denied permission is remembered and is not requested again", async ({ br
 
     await page.reload();
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("rhogov:inbox-notifications"))).toBe("declined");
     await expect(page.getByRole("button", { name: "Enable notifications" })).toHaveCount(0);
     expect(await page.evaluate(() => Number(localStorage.getItem("__notificationRequests") ?? 0))).toBe(1);
 
@@ -162,6 +171,7 @@ test("No thanks is remembered without opening the permission prompt", async ({ b
 
     await page.reload();
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("rhogov:inbox-notifications"))).toBe("declined");
     await expect(page.getByRole("button", { name: "Enable notifications" })).toHaveCount(0);
     expect(await page.evaluate(() => Number(localStorage.getItem("__notificationRequests") ?? 0))).toBe(0);
 
