@@ -1,5 +1,6 @@
 // Real node; only the external wiki URL is intercepted by the browser fixture.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 import { importWikiDocument } from "../../src/fedwiki";
 
