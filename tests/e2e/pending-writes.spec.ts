@@ -1,6 +1,7 @@
 // A signed write that may still land is remembered across a reload, is not
 // started again, and can be looked up from Account (#65's reload half).
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { APP, onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("a write still unknown is remembered across a reload, not repeated, and checked from Account", async ({ browser }) => {
