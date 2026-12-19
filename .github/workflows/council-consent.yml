@@ -1,0 +1,46 @@
+name: council-consent-native
+on:
+  pull_request:
+    paths:
+      - 'src/chain/council-consent*'
+      - 'src/chain/council-workflows-rho.js'
+      - 'src/chain/gov.ts'
+      - 'tests/council-sealed-chain.ts'
+      - '.github/workflows/council-consent.yml'
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: rhovision-org/quantum-os
+          ref: c447a904a742ab6d77a5298fd4a7de97e077fbff
+          path: quantum-os
+          sparse-checkout: scripts/localnet
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Rholo build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - name: Build pinned Rholo
+        run: bash quantum-os/scripts/localnet/build-rhogov-node.sh
+      - name: Start disposable node
+        env: { QOS_RNODE_DATA: "${{ runner.temp }}/rhogov-localnet" }
+        run: |
+          (bash quantum-os/scripts/localnet/run-node.sh --rhogov --fresh > rnode.log 2>&1 &)
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:40403/api/blocks/0/0 | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'; then exit 0; fi
+            sleep 2
+          done
+          cat rnode.log; exit 1
+      - run: node --import tsx tests/council-sealed-chain.ts
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: consent-native-log
+          path: rnode.log

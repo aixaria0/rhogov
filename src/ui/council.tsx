@@ -21,6 +21,7 @@ import { WikiImport, WikiIssuePanel } from "./fedwiki";
 import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
 import type { WikiIssueDocument } from "../fedwiki";
 import { SealedCouncilControls } from "./sealed-council";
+import { CouncilConsentPanel } from "./council-consent";
 import { CouncilCommitments } from "./council-commitments";
 
 const cHref = (cid: string, ...rest: string[]) => `/c/${[cid, ...rest].map(encodeURIComponent).join("/")}`;
@@ -75,6 +76,7 @@ async function loadCouncil(cid: string): Promise<CouncilData | null> {
 
 /** The facilitator's record on a decision: phase, and at the end the decision of record. */
 function recordOf(i: Issue): { phase: PhaseId; hold: boolean; rationale?: string; actions?: string[]; winner?: string | null; scores?: Record<string, number> } {
+  if (i.consent) return { phase: i.consent.closed ? "decided" : "vote", hold: true, winner: i.consent.outcome === "safe-enough-to-try" ? i.consent.proposal : null };
   const r = i.results[i.by];
   const m = r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, any>) : {};
   const phase = (PHASES.some((p) => p.id === m.phase) ? m.phase : i.status === "closed" ? "decided" : "deliberate") as PhaseId;
@@ -635,10 +637,10 @@ function Decisions({ d }: { d: CouncilData }) {
           <div class="card click" onClick={() => go(cHref(d.group.id, "d", i.id))}>
             <div class="row between"><h3 style={{ margin: 0 }}>{i.title}</h3><span class={`badge ${r.phase === "decided" ? "" : "accent"}`}>{ph.name}</span></div>
             <div class="row small muted" style={{ marginTop: ".3rem" }}>
-              <span>{i.options.length} options</span><span>· {Object.keys(i.ballots).length} voted</span>
+              {i.consent ? <span>Reasoned consent · {i.consent.outcome}</span> : <><span>{i.options.length} options</span><span>· {Object.keys(i.ballots).length} voted</span></>}
               {me === i.by && i.status !== "closed" && d.participants.some((p) => !i.voters.includes(p)) && <span class="badge warn">{d.participants.filter((p) => !i.voters.includes(p)).length} waiting to take part</span>}
               {r.phase === "decided" && r.winner && <span>· Decided: <b>{r.winner}</b></span>}
-              {r.phase === "vote" && me && i.voters.includes(me) && !i.ballots[me] && <span class="badge warn">Your vote is needed</span>}
+              {!i.consent && r.phase === "vote" && me && i.voters.includes(me) && !i.ballots[me] && <span class="badge warn">Your vote is needed</span>}
             </div>
           </div>
         );
@@ -752,7 +754,7 @@ function Decision({ d, i, args, results, wiki }: { d: CouncilData; i: Issue; arg
         ))}
       </div>
       <p class="muted small">{PHASES[phaseIx].what}</p>
-      {!closed && <GateNote ph={ph} by={i.by} />}
+      {!i.consent && !closed && <GateNote ph={ph} by={i.by} />}
       {me && !onRoll && !closed && (
         // Someone who joined after the decision opened can read it but not take part
         // yet: say so, and what happens next, instead of greyed-out buttons (#83).
@@ -766,13 +768,14 @@ function Decision({ d, i, args, results, wiki }: { d: CouncilData; i: Issue; arg
       {args?.title && args.title !== i.title && <div class="card soft section"><b>Background</b><Markdown text={args.title} /></div>}
       <WikiIssuePanel key={G.c.issue + ":" + i.id + ":" + (wiki?.contentHash ?? "")} issue={i} background={args?.title ?? ""} document={wiki} />
 
-      {closed && <RecordView i={i} rec={rec} args={args} canCommit={!!me && d.participants.includes(me)} />}
+      {!i.consent && closed && <RecordView i={i} rec={rec} args={args} canCommit={!!me && d.participants.includes(me)} />}
 
-      {facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
+      {!i.consent && facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
 
-      <div class="section"><Deliberation i={i} args={args} open={!closed} /></div>
+      <div class="section"><Deliberation i={i} args={args} open={!closed && !i.consent} /></div>
+      <CouncilConsentPanel issue={i} canStart={facilitator && !closed && (!args?.sealed || args.sealed.closed)} />
 
-      {!closed && (ph.phase === "vote" || ph.phase === "decided") && (
+      {!i.consent && !closed && (ph.phase === "vote" || ph.phase === "decided") && (
         <div class="section card">
           <h2>Your vote</h2>
           {!me ? null : !onRoll ? <p class="muted small">You can vote once you're added to this decision (see above).</p> : (
@@ -789,9 +792,9 @@ function Decision({ d, i, args, results, wiki }: { d: CouncilData; i: Issue; arg
         </div>
       )}
 
-      {(ph.phase === "vote" || ph.phase === "decided") && <StakeholderResults i={i} results={results} power={power} total={total} />}
+      {!i.consent && (ph.phase === "vote" || ph.phase === "decided") && <StakeholderResults i={i} results={results} power={power} total={total} />}
 
-      {facilitator && !closed && (
+      {!i.consent && facilitator && !closed && (
         <div class="section card">
           <h3>Facilitator</h3>
           <div class="row">

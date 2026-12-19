@@ -759,3 +759,9 @@ chose; there's no rhogov server, database or account.
 - **Facilitator**: whoever runs a council's decisions through their phases.
 - **Decision of record**: the outcome, rationale, action items and dissent, saved
   on chain.
+
+### Council reasoned consent (Issue/7)
+
+A facilitator can select reasoned consent instead of approval before any approval ballot or guest enrollment. The proposal and voter snapshot are fixed for a 1–100 block objection window (maximum 128 voters). The opener cannot alter the roll, option, approval ballot or generic decision record after consent starts. Approval remains available on other decisions and existing installations retain their existing contract.
+
+An eligible participant may abstain or raise one reasoned objection, then personally resolve it with a reason or withdraw it. An abstention can be followed by an objection before the deadline. The original signed-deploy-derived author, reason and block height remain in the append-only history. After the deadline any signer may record closure; an outstanding objection yields **objection outstanding**, otherwise **safe enough to try**. Neither outcome grants personal commitments, and neither silence nor abstention is an affirmative vote. The consent record is separate from the existing approval result. The app displays the history even after closure. The separate arguments board is not atomically closed by this consent extension; the Council UI disables its editing during consent. The electorate is a frozen issue snapshot, not a live group-membership proof. A revised proposal requires a new issue. New deployments install Issue/7; the UI feature-detects it.

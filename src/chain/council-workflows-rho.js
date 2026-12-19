@@ -1,4 +1,5 @@
 import { installIssueProgram } from "./rgov-core.js";
+import { CONSENT } from "./council-consent-rho.js";
 
 // This is the Council extension of the vendored Issue/4 installer. Keep the
 // upstream contract byte-for-byte reproducible and fail closed if an extension
@@ -12,6 +13,7 @@ export function replaceOnce(source, marker, replacement) {
 }
 
 const sealedActive = i => i + '.getOrElse("sealed", {}).getOrElse("closed", true) == false';
+const votingBlocked = i => "(" + sealedActive(i) + ") or " + i + '.getOrElse("consent", {}) != {}';
 
 const COMMITMENTS = String.raw`contract pickCouncilAction(@actions, @index, ret) = {
     match actions {
@@ -164,10 +166,22 @@ const SEALED = String.raw`contract councilSeal(@me, @iid, @action, @args, @i, re
 
 export function installCouncilIssueProgram() {
   let source = installIssueProgram();
-  source = replaceOnce(source, '("version", "Issue/4")', '("version", "Issue/6")');
-  source = replaceOnce(source, "new state, ownerIdx, ownerCh,", "new state, ownerIdx, ownerCh, councilSeal, councilCommitment, pickCouncilAction, sealHash(`rho:crypto:sha256Hash`), sealBlock(`rho:block:data`),");
-  source = replaceOnce(source, "contract doSelf(@me, @verb, @args, ret)", SEALED + COMMITMENTS + "contract doSelf(@me, @verb, @args, ret)");
-  source = replaceOnce(source, '        ["open", [iid, gid, title, mode, options, voters]] => {', String.raw`        ["commitment", [iid /\ String, op, args]] => {
+  source = replaceOnce(source, '("version", "Issue/4")', '("version", "Issue/7")');
+  source = replaceOnce(source, "new state, ownerIdx, ownerCh,", "new state, ownerIdx, ownerCh, councilSeal, councilCommitment, councilConsent, pickCouncilAction, sealHash(`rho:crypto:sha256Hash`), sealBlock(`rho:block:data`),");
+  source = replaceOnce(source, "contract doSelf(@me, @verb, @args, ret)", SEALED + COMMITMENTS + CONSENT + "contract doSelf(@me, @verb, @args, ret)");
+  source = replaceOnce(source, '        ["open", [iid, gid, title, mode, options, voters]] => {', String.raw`        ["consent", [iid /\ String, op, args]] => {
+          match s.getOrElse(iid, Nil) {
+            Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
+            i => {
+              new answer in {
+                councilConsent!(me, iid, op, args, i, *answer) |
+                for (@(updated, result) <- answer) { state!(s.set(iid, updated)) | ownerIdx!(idx) | ret!(result) }
+              }
+            }
+          }
+        }
+
+        ["commitment", [iid /\ String, op, args]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
             i => {
@@ -192,7 +206,7 @@ export function installCouncilIssueProgram() {
         }
 
         ["open", [iid, gid, title, mode, options, voters]] => {`);
-  source = replaceOnce(source, '        ["ballotsOf", [iid]]', '        ["sealedSupported", []] => { ret!(true) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["ballotsOf", [iid]]');
+  source = replaceOnce(source, '        ["ballotsOf", [iid]]', '        ["sealedSupported", []] => { ret!(true) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["ballotsOf", [iid]]');
   const propose = `        ["propose", [iid, result]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
@@ -204,18 +218,19 @@ export function installCouncilIssueProgram() {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
             i => {
-              match [i.getOrElse("by", Nil) == me, i.get("status"), i.get("results").getOrElse(me, Nil)] {
-                [false, _, _] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not the opener", iid)) }
-                [true, "closed", {"phase": "decided", ..._}] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "closed", iid)) }
+              match [i.getOrElse("by", Nil) == me, i.get("status"), i.get("results").getOrElse(me, Nil), i.getOrElse("consent", {}) == {}] {
+                [_, _, _, false] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "consent record is separate", iid)) }
+                [false, _, _, _] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not the opener", iid)) }
+                [true, "closed", {"phase": "decided", ..._}, _] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "closed", iid)) }
                 _ => {`);
   source = replaceOnce(source, 'i.getOrElse("by", Nil) == me, i.getOrElse("status", "open") == "closed"',
-    'i.getOrElse("by", Nil) == me, i.getOrElse("status", "open") == "closed" or (' + sealedActive("i") + ')');
+    'i.getOrElse("by", Nil) == me, i.getOrElse("status", "open") == "closed" or (' + votingBlocked("i") + ')');
   source = replaceOnce(source, 'match i.getOrElse("status", "open") == "open" {',
-    'match i.getOrElse("status", "open") == "open" and (' + sealedActive("i") + ') == false {');
+    'match i.getOrElse("status", "open") == "open" and (' + votingBlocked("i") + ') == false {');
   source = replaceOnce(source, 'match i2.getOrElse("status", "open") == "open" {',
-    'match i2.getOrElse("status", "open") == "open" and (' + sealedActive("i2") + ') == false {');
+    'match i2.getOrElse("status", "open") == "open" and (' + votingBlocked("i2") + ') == false {');
   source = replaceOnce(source, 'match [i.getOrElse("status", "open") == "open",',
-    'match [i.getOrElse("status", "open") == "open" and (' + sealedActive("i") + ') == false,');
+    'match [i.getOrElse("status", "open") == "open" and (' + votingBlocked("i") + ') == false,');
   for (const verb of ["lock", "close"]) {
     const prefix = '        ["' + verb + '", [iid]] => {\n'
       + '          match s.getOrElse(iid, Nil) {\n'
@@ -223,7 +238,9 @@ export function installCouncilIssueProgram() {
       + '            i => {\n'
       + '              match i.getOrElse("by", Nil) == me';
     const activeIssue = verb === "lock" ? ' and i.get("status") != "closed"' : "";
-    source = replaceOnce(source, prefix, prefix + ' and (' + sealedActive("i") + ') == false' + activeIssue);
+    source = replaceOnce(source, prefix, prefix + ' and (' + votingBlocked("i") + ') == false' + activeIssue);
   }
+  const enroll = '        ["enroll", [iid, addr]] => {\n          match s.getOrElse(iid, Nil) {\n            Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }\n            i => {\n              match i.getOrElse("by", Nil) == me';
+  source = replaceOnce(source, enroll, enroll + ' and i.getOrElse("consent", {}) == {}');
   return source;
 }

@@ -12,6 +12,7 @@
 // "fromDeployerId"), so a write can only ever touch the caller's own row.
 
 import * as core from "./rgov-core.js";
+import type { CouncilConsent, ConsentResponseKind, ConsentEntry } from "./council-consent";
 import { installCouncilIssueProgram } from "./council-workflows-rho.js";
 import { installGroupExitProgram } from "./group-exit-rho.js";
 import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
@@ -153,6 +154,7 @@ export interface Issue {
   results: Record<string, RhoValue>;
   sealed?: SealedRound;
   commitments?: CouncilCommitment[];
+  consent?: CouncilConsent;
   /** Every change to the roll, logged by Issue/4 with how many ballots were already in. Empty on older contracts. */
   rollLog: { seq: number; voters: number; ballotsBefore: number }[];
 }
@@ -264,6 +266,21 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
       if (i.mode === "args" && !options.includes(text)) options.push(text);
     }
   }
+  const c = asMap(i.consent);
+  const responses: Record<string, ConsentResponseKind> = Object.create(null);
+  const standing: Record<string, string> = Object.create(null);
+  const history: ConsentEntry[] = [];
+  const isResponse = (x: unknown): x is ConsentResponseKind => x === "object" || x === "resolve" || x === "withdraw" || x === "abstain";
+  for (const [member, kind] of Object.entries(asMap(c.responses))) if (isResponse(kind)) responses[member] = kind;
+  for (const [member, reason] of Object.entries(asMap(c.standing))) if (typeof reason === "string") standing[member] = core.channelText.decode(reason);
+  for (const raw of asList(c.history)) {
+    const { author, kind, reason, height } = asMap(raw);
+    if (typeof author === "string" && isResponse(kind) && typeof reason === "string" && Number.isSafeInteger(height))
+      history.push({ author, kind, reason: core.channelText.decode(reason), height });
+  }
+  const consent: CouncilConsent | undefined = typeof c.proposal === "string" && Number.isSafeInteger(c.until)
+    && (c.outcome === "pending" || c.outcome === "safe-enough-to-try" || c.outcome === "objection-outstanding")
+    ? { proposal: c.proposal, until: c.until, roll: keys(c.roll), history, responses, standing, closed: c.closed === true, outcome: c.outcome } : undefined;
   const commitments: CouncilCommitment[] = [];
   for (const [token, raw] of Object.entries(asMap(i.commitments))) {
     const { index, action, member, executor, status } = asMap(raw as RhoValue);
@@ -286,6 +303,7 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     results: asMap(i.results),
     ...(sealed ? { sealed } : {}),
     ...(commitments.length ? { commitments } : {}),
+    ...(consent ? { consent } : {}),
     rollLog: asList(i.rollLog).map((e) => asMap(e)).map((e) => ({ seq: Number(e.seq ?? 0), voters: Number(e.voters ?? 0), ballotsBefore: Number(e.ballotsBefore ?? 0) })),
   };
 }
@@ -588,6 +606,30 @@ export class Gov {
     const wire = `[${args.map((x, index) => typeof x === "string"
       ? q(action === "reveal" && index === 1 ? sealedPayload(x) : x) : String(x)).join(", ")}]`;
     return this.write(this.c.issue, "sealed", [q(iid), q(action), wire], t);
+  }
+
+  private consentFeature?: Promise<boolean>;
+  supportsCouncilConsent(): Promise<boolean> {
+    return (this.consentFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentSupported"))
+      .then(v => v[0] === true).catch(e => { this.consentFeature = undefined; throw e; }));
+  }
+
+  startCouncilConsent(iid: string, index: number, blocks: number, t?: (s: string) => void) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 64 || !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100)
+      throw new GovError("Choose a proposal and a window from 1 to 100 blocks.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), `[${index}, ${blocks}]`], t);
+  }
+
+  respondCouncilConsent(iid: string, op: ConsentResponseKind, reason: string, t?: (s: string) => void) {
+    const text = reason.trim();
+    const wire = core.channelText.encode(text);
+    if ((op === "object" || op === "resolve") && !text || op === "abstain" && text || wire.length > 2048)
+      throw new GovError("Enter a bounded reason for the objection or resolution.");
+    return this.write(this.c.issue, "consent", [q(iid), q(op), `[${q(wire)}]`], t);
+  }
+
+  finishCouncilConsent(iid: string, t?: (s: string) => void) {
+    return this.write(this.c.issue, "consent", [q(iid), q("finish"), "[]"], t);
   }
 
   private commitmentsFeature?: Promise<boolean>;
