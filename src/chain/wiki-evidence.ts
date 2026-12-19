@@ -75,7 +75,8 @@ export async function readWikiSupermajority(c: Community, iid: string, node = ne
     // shares; equivalent mathematically to the existing council convention.
     powers = Object.values(power.median).some(n => n > 0) ? power.median : Object.fromEntries(chamberIds.map(id => [id, 1]));
   }
-  const chambers = await Promise.all(chamberIds.map(async id => {
+  const chambers = [];
+  for (const id of chamberIds) {
     const g = id === cid ? parent : await group(id);
     const ms = new Set(g.members.map(m => m.addr));
     const scoped = Object.fromEntries(Object.entries(votes).filter(([v]) => ms.has(v)));
@@ -89,8 +90,8 @@ export async function readWikiSupermajority(c: Community, iid: string, node = ne
         Object.keys(scoped).some(v => !Object.hasOwn(weights,v)) ||
         Object.entries(weights).some(([v,w]) => !ms.has(v) || !activeRoll.includes(v) || typeof w !== "number" || !Number.isFinite(w) || w < 0))
       throw new Error("Native outcome does not match pinned ballots");
-    return { id, power: powers[id], outcome: { weights, ballots: nativeBallots } };
-  }));
+    chambers.push({ id, power: powers[id], outcome: { weights, ballots: nativeBallots } });
+  }
   const record = map(raw.results);
   const ownRecord = record[issue.by];
   const hold = !!ownRecord && typeof ownRecord === "object" && ownRecord.hold === true;

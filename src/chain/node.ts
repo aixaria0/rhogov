@@ -218,10 +218,23 @@ export class RNode {
   /** Strict post-state read against one specified block. Never falls back. */
   async exploreAt(term: string, blockHash: string): Promise<RhoValue[]> {
     if (!/^[0-9a-f]{64}$/i.test(blockHash)) throw new NodeError("Invalid evidence block hash");
-    const r = await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false });
-    const expr = (r as { expr?: unknown[] } | null)?.expr;
-    if (!Array.isArray(expr) || !expr.length) throw new NodeError("Missing pinned evidence response");
-    return expr.map(decode);
+    const readOnce = async (): Promise<RhoValue[]> => {
+      const r = await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false });
+      const expr = (r as { expr?: unknown[] } | null)?.expr;
+      if (!Array.isArray(expr) || !expr.length) throw new NodeError("Missing pinned evidence response");
+      return expr.map(decode);
+    };
+    const backoff = [1000, 2000];
+    for (let attempt = 0; ; attempt++) {
+      try { return await readOnce(); }
+      catch (e) {
+        if (!(e instanceof NodeError) || !exploreAdmissionRefusal(e.message, e.httpStatus)) throw e;
+        if (attempt >= backoff.length) {
+          throw new NodeError("Node too busy to read right now. Wait a moment and try again.", e.httpStatus, { cause: e });
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, backoff[attempt] + Math.floor(Math.random() * 201)));
+      }
+    }
   }
 
   /**
