@@ -1,5 +1,5 @@
 // Strict read-only adapter for hash-ballot proposals. All reads use the same
-// explicit post-state hash; no latest/finalized fallback or local trust math.
+// explicit finalized post-state hash; no unfinalized fallback or local trust math.
 import { RNode, type RhoValue } from "./node";
 import { q, standingProgram, ballotsLiteral, toGroup, toIssue, type Community } from "./gov";
 import { readProgram } from "./rgov-core.js";
@@ -24,6 +24,7 @@ function safeId(id: string) {
 }
 export interface WikiNativeEvidence {
   blockHash: string;
+  finalized: boolean;
   issueId: string;
   snapshot: MergeSnapshot;
   verdict: MergeVerdict;
@@ -46,8 +47,8 @@ export async function readWikiSupermajority(c: Community, iid: string, node = ne
     throw new Error("Expected distinct document hash options");
   const cid = safeId(issue.gid);
   const roll = Object.keys(map(raw.voters)).sort();
-  const votes = ballots(raw.ballots);
-  if (Object.values(votes).some(b => b.some(h => !candidates.includes(h)))) throw new Error("Ballot refers to unknown document hash");
+  const allVotes = ballots(raw.ballots);
+  if (Object.values(allVotes).some(b => b.some(h => !candidates.includes(h)))) throw new Error("Ballot refers to unknown document hash");
   const ids = strings(await read(c.group, "groups"));
   if (!ids.includes(cid) || new Set(ids).size !== ids.length) throw new Error("Missing or ambiguous group");
   const group = async (id: string) => {
@@ -57,8 +58,11 @@ export async function readWikiSupermajority(c: Community, iid: string, node = ne
   };
   const parent = await group(cid);
   const members = new Set(parent.members.map(m => m.addr));
-  if (!roll.length || roll.some(v => !members.has(v)) || Object.keys(votes).some(v => !roll.includes(v)))
+  const departed = roll.filter(v => !members.has(v));
+  const activeRoll = roll.filter(v => members.has(v));
+  if (!activeRoll.length || Object.keys(allVotes).some(v => !roll.includes(v)))
     throw new Error("Roll or ballots are outside current membership");
+  const votes = Object.fromEntries(Object.entries(allVotes).filter(([v]) => activeRoll.includes(v)));
   const chamberIds = isCouncilId(cid) ? ids.filter(id => isChamberOf(cid, id)).sort() : [cid];
   if (!chamberIds.length) throw new Error("Missing stakeholder chambers");
   let powers: Record<string, number> = { [cid]: 1 };
@@ -83,13 +87,15 @@ export async function readWikiSupermajority(c: Community, iid: string, node = ne
     if (out.mode !== "approval" || Object.keys(nativeBallots).length !== Object.keys(scoped).length ||
         Object.entries(scoped).some(([v,b]) => !Object.hasOwn(nativeBallots,v) || JSON.stringify([...new Set(b)].sort()) !== JSON.stringify([...new Set(nativeBallots[v])].sort())) ||
         Object.keys(scoped).some(v => !Object.hasOwn(weights,v)) ||
-        Object.entries(weights).some(([v,w]) => !ms.has(v) || !roll.includes(v) || typeof w !== "number" || !Number.isFinite(w) || w < 0))
+        Object.entries(weights).some(([v,w]) => !ms.has(v) || !activeRoll.includes(v) || typeof w !== "number" || !Number.isFinite(w) || w < 0))
       throw new Error("Native outcome does not match pinned ballots");
     return { id, power: powers[id], outcome: { weights, ballots: nativeBallots } };
   }));
   const record = map(raw.results);
   const ownRecord = record[issue.by];
   const hold = !!ownRecord && typeof ownRecord === "object" && ownRecord.hold === true;
-  const snapshot: MergeSnapshot = { candidates, eligible: roll, ballots: votes, chambers, objections: [], asOf: 0, hold, complete: true };
-  return { blockHash, issueId: iid, snapshot, verdict: evaluateWikiMerge({ kind: "supermajority", chamberQuorum: true }, snapshot) };
+  const snapshot: MergeSnapshot = { candidates, eligible: activeRoll, ballots: votes, chambers, objections: [], asOf: 0, hold, complete: true };
+  const verdict = evaluateWikiMerge({ kind: "supermajority", chamberQuorum: true }, snapshot);
+  verdict.excluded = departed;
+  return { blockHash, finalized: true, issueId: iid, snapshot, verdict };
 }

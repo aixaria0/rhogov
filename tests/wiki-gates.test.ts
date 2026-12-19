@@ -100,3 +100,49 @@ test("exact decimal arithmetic does not promote near-boundary support rounded fo
   x.chambers[0].outcome!.weights={alice:0.3,bob:0.1};
   assert.equal(evaluateWikiMerge(DEFAULT_WIKI_RULE,x).winner,a);
 });
+
+test("consent needs majority participation; quorum, abstentions and participation are recorded", () => {
+  const x = snapshot();
+  x.candidates = [a];
+  x.ballots = { alice: [a] };
+  const rule: MergeRule = { kind: "no-reasoned-objection", deadline: 100 };
+  x.asOf = 100;
+  assert.equal(evaluateWikiMerge(rule, x).reason, "no-quorum");
+  x.ballots.bob = [];
+  const verdict = evaluateWikiMerge(rule, x);
+  assert.equal(verdict.winner, a);
+  assert.deepEqual(verdict.participation, {
+    responded: ["alice", "bob"], consented: ["alice"], objected: [],
+    abstained: ["bob"], silent: [],
+  });
+  x.ballots = { alice: [a] };
+  x.eligible = ["alice", "bob", "carol"];
+  x.ballots.carol = [a];
+  assert.equal(evaluateWikiMerge(rule, x).winner, a);
+  assert.equal(evaluateWikiMerge({ ...rule, quorum: 0.7 }, x).reason, "no-quorum");
+  assert.equal(evaluateWikiMerge({ ...rule, quorum: 0 }, x).reason, "invalid quorum");
+});
+
+test("standing objections are recorded against a supermajority winner; withdrawn objections do not block", () => {
+  const x = snapshot();
+  x.objections = [{ member: "bob", candidate: a, reason: "still concerned" }];
+  const verdict = evaluateWikiMerge(DEFAULT_WIKI_RULE, x);
+  assert.equal(verdict.winner, a);
+  assert.deepEqual(verdict.objections, [{ member: "bob", candidate: a, reason: "still concerned" }]);
+  assert.deepEqual(verdict.participation.objected, ["bob"]);
+  const consent = evaluateWikiMerge({ kind: "no-reasoned-objection", deadline: 100 }, x);
+  assert.equal(consent.winner, b);
+  x.objections.push({ member: "alice", candidate: b, reason: "other" });
+  assert.equal(evaluateWikiMerge({ kind: "no-reasoned-objection", deadline: 100 }, x).passed, false);
+  x.objections[0].withdrawn = true;
+  assert.equal(evaluateWikiMerge({ kind: "no-reasoned-objection", deadline: 100 }, x).winner, a);
+});
+
+test("supermajority threshold is a parameter fixed with the rule", () => {
+  const x = snapshot();
+  x.chambers[0].outcome!.weights = { alice: 7, bob: 3 };
+  assert.equal(evaluateWikiMerge(DEFAULT_WIKI_RULE, x).passed, false);
+  assert.equal(evaluateWikiMerge({ kind: "supermajority", chamberQuorum: true, threshold: 0.7 }, x).winner, a);
+  assert.equal(evaluateWikiMerge({ kind: "supermajority", threshold: 0 }, x).reason, "invalid threshold");
+  assert.ok(!sameMergeRule(DEFAULT_WIKI_RULE, { kind: "supermajority", threshold: 0.7 }));
+});

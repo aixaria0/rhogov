@@ -4,7 +4,8 @@
 // P11 is EXPECTED RED. S4 (a keyed user with no community) is recorded as a
 // NO FINDING: the wizard resumes at the community step, which is correct — see
 // guard G5 in cold-start.guard.spec.ts.   npm run test:audit
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "../fixtures";
 import { KEYS, open, person, seed, type Invite } from "../helpers-audit";
 
 test("P11 — an unreachable node is explained and escapable [CS-008]", async ({ browser }) => {
