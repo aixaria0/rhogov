@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { importWikiDocument, exportWikiDocument, parseWikiPage, WIKI_MAX_BYTES } from "../src/fedwiki";
-import { encodeWikiAttachment, readWikiAttachment, wikiIssueId, wikiOpenCall, publicWikiUrl, loadWikiFile, loadWikiUrl, readWikiSnapshot, saveWikiSnapshot, issueWikiSummary } from "../src/fedwiki-io";
+import { encodeWikiAttachment, readWikiAttachment, wikiIssueId, wikiOpenCall, publicWikiUrl, loadWikiFile, loadWikiUrl, readWikiSnapshot, saveWikiSnapshot, issueWikiSummary, wikiProposalDefaults } from "../src/fedwiki-io";
 import { isAuxIssue } from "../src/chain/council";
 
 const raw = JSON.stringify({ title: "War and Peace", story: [{ type: "paragraph", id: "08eaf0295b21d267", text: "Proposal" }], journal: [{ type: "create", item: { title: "War and Peace", story: [] }, date: 1383279726841 }, { type: "add", id: "08eaf0295b21d267", item: { type: "factory", id: "08eaf0295b21d267" }, date: 1383279861391 }, { type: "edit", id: "08eaf0295b21d267", item: { type: "paragraph", id: "08eaf0295b21d267", text: "Proposal" }, date: 1383279872956 }] });
@@ -80,4 +80,16 @@ test("issue export is a new valid wiki page, not invented decision history", () 
   assert.equal(page.journal[0].type, "create");
   assert.ok(page.story.some(i => String(i.text).includes("Recorded results (as read)")));
   assert.deepEqual(issueWikiSummary(source, "Background", 1234), page);
+});
+
+test("proposal shortcut fills empty fields only; unsafe titles stay manual", () => {
+  const defaults = wikiProposalDefaults("", ["", " "], imp.page);
+  assert.deepEqual(defaults, { title: imp.page.title, options: ["Accept proposal", "Request revision"] });
+  const options = ["Custom", ""];
+  assert.deepEqual(wikiProposalDefaults("My question", options, imp.page), { title: "My question", options });
+  assert.equal(wikiProposalDefaults(" ", [], { ...imp.page, title: 'Quoted "title"' }).title, " ");
+  assert.equal(wikiProposalDefaults("", [], { ...imp.page, title: "x".repeat(201) }).title, "");
+  assert.equal(wikiProposalDefaults("", [], { ...imp.page, title: "a\\b" }).title, "");
+  assert.equal(wikiProposalDefaults("", [], { ...imp.page, title: "a\nb" }).title, "");
+  assert.equal(wikiProposalDefaults("", [], { ...imp.page, title: "  قانون  " }).title, "قانون");
 });

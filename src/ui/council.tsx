@@ -18,7 +18,7 @@ import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, use
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
 import { WikiImport, WikiIssuePanel } from "./fedwiki";
-import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, type ImportedWiki } from "../fedwiki-io";
+import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
 import type { WikiIssueDocument } from "../fedwiki";
 import { SealedCouncilControls } from "./sealed-council";
 import { CouncilCommitments } from "./council-commitments";
@@ -681,7 +681,7 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
           <span class="hint">What's the problem, what does success look like, what do people need to know?</span>
           <textarea rows={4} value={context} onInput={(e) => setContext((e.target as HTMLTextAreaElement).value)} />
         </label>
-        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc && doc.page.title.length <= 200) setTitle(old => old.trim() ? old : doc.page.title); }} />
+        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc) { setTitle(old => wikiProposalDefaults(old, [], doc.page).title); setOpts(old => wikiProposalDefaults("", old, doc.page).options); } }} />
         <div class="field"><b>Options</b>
           {opts.map((o, k) => (
             <div class="row">

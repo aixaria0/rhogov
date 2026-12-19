@@ -7,7 +7,7 @@ import { aboutIssueId, isCouncilId } from "../chain/council";
 import { Addr, Info, Loading, Modal, PLAIN, act, go, nameOf, useAsync } from "./kit";
 import { Markdown } from "./markdown";
 import { WikiImport, WikiIssuePanel } from "./fedwiki";
-import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, type ImportedWiki } from "../fedwiki-io";
+import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
 import type { WikiIssueDocument } from "../fedwiki";
 
 /** Long enough for a page of context; every character is stored on chain and costs phlo. */
@@ -82,7 +82,7 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
           {about.length > ABOUT_MAX && <span class="badge warn">{about.length - ABOUT_MAX} characters over the {ABOUT_MAX} limit.</span>}
           {about.trim() && <details class="small"><summary>Preview</summary><Markdown text={about} /></details>}
         </label>
-        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc && doc.page.title.length <= 200) setTitle(old => old.trim() ? old : doc.page.title); }} />
+        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc) { setTitle(old => wikiProposalDefaults(old, [], doc.page).title); setOpts(old => wikiProposalDefaults("", old, doc.page).options); } }} />
         <div class="field"><b>Options</b>
           {opts.map((o, k) => (
             <div class="row">

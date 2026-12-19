@@ -107,3 +107,15 @@ export function issueWikiSummary(i: Pick<Issue, "id" | "title" | "status" | "opt
   const title = i.title;
   return { title, story, journal: [{ type: "create", date, item: { title, story } }] };
 }
+
+/** The import shortcut only fills empty fields. Never overwrite a user's question
+ * or alternatives, or copy a title requiring unsupported Rholang string escapes.
+ * These are editable ballot options, not a ratification policy. */
+export function wikiProposalDefaults(title: string, options: string[], page: WikiPage): { title: string; options: string[] } {
+  const candidate = page.title.trim();
+  const safe = candidate.length > 0 && candidate.length <= 200 && !/["\\\x00-\x1f\x7f]/.test(candidate);
+  return {
+    title: title.trim() || !safe ? title : candidate,
+    options: options.every(o => !o.trim()) ? ["Accept proposal", "Request revision"] : options,
+  };
+}

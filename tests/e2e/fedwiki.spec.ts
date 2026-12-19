@@ -19,7 +19,6 @@ test("wiki import, on-chain reference, verified copy, changed source refusal and
   let requests = 0, body = raw;
   await alice.route(url, route => { requests++; return route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, contentType: "application/json", body }); });
   await alice.getByRole("button", { name: "＋ New vote" }).click();
-  await alice.getByText("Import a fedWiki document (optional)", { exact: true }).click();
   await alice.getByLabel("Public fedWiki JSON URL").fill(url);
   expect(requests).toBe(0);
   await alice.getByRole("button", { name: "Import URL" }).click();
@@ -27,8 +26,9 @@ test("wiki import, on-chain reference, verified copy, changed source refusal and
   expect(requests).toBe(1);
   await expect(alice.getByText("<img src=x onerror=alert(1)> Evidence", { exact: true })).toBeVisible();
   await expect(alice.locator('.modal img[src="x"]')).toHaveCount(0);
-  await alice.getByPlaceholder("Option 1").fill("Accept");
-  await alice.getByPlaceholder("Option 2").fill("Revise");
+  await expect(alice.getByPlaceholder("Option 1")).toHaveValue("Accept proposal");
+  await expect(alice.getByPlaceholder("Option 2")).toHaveValue("Request revision");
+  // Second click after pasting the URL: no other input or clicks are required.
   await alice.getByRole("button", { name: "Open vote" }).click();
   await settle(alice);
   await alice.getByText("fedWiki document & export", { exact: true }).click();
@@ -68,11 +68,12 @@ test("council file import retains the existing deliberation flow", async ({ brow
   await alice.getByRole("button", { name: "Create council" }).click();
   await settle(alice);
   await alice.getByRole("button", { name: "＋ New decision" }).click();
-  await alice.getByText("Import a fedWiki document (optional)", { exact: true }).click();
-  await alice.getByLabel("Or import JSON file").setInputFiles({ name: "proposal.json", mimeType: "application/json", buffer: Buffer.from(raw) });
-  await expect(alice.getByPlaceholder("e.g. Which block-time target")).toHaveValue("Wiki proposal");
   await alice.getByPlaceholder("Option 1").fill("Accept");
   await alice.getByPlaceholder("Option 2").fill("Revise");
+  await alice.getByLabel("Or import JSON file").setInputFiles({ name: "proposal.json", mimeType: "application/json", buffer: Buffer.from(raw) });
+  await expect(alice.getByPlaceholder("e.g. Which block-time target")).toHaveValue("Wiki proposal");
+  await expect(alice.getByPlaceholder("Option 1")).toHaveValue("Accept");
+  await expect(alice.getByPlaceholder("Option 2")).toHaveValue("Revise");
   await alice.getByRole("button", { name: "Open for deliberation" }).click();
   await settle(alice);
   await alice.getByText("fedWiki document & export", { exact: true }).click();

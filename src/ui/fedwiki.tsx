@@ -41,14 +41,14 @@ export function WikiImport({ onChange, onBusy }: { onChange: (doc: ImportedWiki 
       if (!controller.signal.aborted) { setBusy(false); onBusy(false); }
     }
   };
-  return <details class="card soft"><summary>Import a fedWiki document (optional)</summary><div class="stack" style={{ marginTop: ".6rem" }}>
-    <p class="small muted">Only a public source URL and hashes are written to the chain, not the document. Importing a URL contacts that site only when you press Import. A selected document may be cached in this browser. Keep a copy of the JSON; use only non-secret URLs.</p>
+  return <div class="card soft"><b>Import a fedWiki document (optional)</b><div class="stack" style={{ marginTop: ".6rem" }}>
+    <p class="small muted">Only a public source URL and hashes are written to the chain, not the document. Importing a URL contacts that site only when you press Import. A selected document may be cached in this browser. Keep a copy of the JSON; use only non-secret URLs. In an empty form, importing fills an eligible question and the editable options “Accept proposal” and “Request revision”. Existing text is kept. These options do not ratify a document.</p>
     <label class="field">Public fedWiki JSON URL<input type="url" value={url} disabled={busy} placeholder="https://wiki.example/page.json" onInput={e => setUrl(e.currentTarget.value)} /></label>
     <button type="button" disabled={busy || !url.trim()} onClick={() => void run(signal => loadWikiUrl(url.trim(), signal))}>Import URL</button>
     <label class="field">Or import JSON file<input type="file" accept=".json,application/json" disabled={busy} onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) void run(() => loadWikiFile(file)); }} /></label>
     {busy && <p role="status">Reading document…</p>}{error && <p role="alert" class="callout warn">{error}</p>}
     {doc && <><WikiPreview page={doc.page}/><div class="row"><button type="button" onClick={() => download(doc.page)}>Download source JSON</button><button type="button" onClick={() => { setDoc(null); onChange(null); }}>Remove document</button></div></>}
-  </div></details>;
+  </div></div>;
 }
 export function WikiIssuePanel({ issue, background, document: doc }: { issue: Issue; background: string; document: WikiIssueDocument | null }) {
   const [page, setPage] = useState<WikiPage | null>(() => doc ? readWikiSnapshot(doc) : null);
