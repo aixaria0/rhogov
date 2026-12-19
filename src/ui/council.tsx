@@ -17,6 +17,7 @@ import { ApproveModal, DelegateModal, learnFrom, useV4 } from "./groups";
 import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, usePeopleFilter } from "./kit";
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
+import { SealedCouncilControls } from "./sealed-council";
 
 const cHref = (cid: string, ...rest: string[]) => `/c/${[cid, ...rest].map(encodeURIComponent).join("/")}`;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -601,8 +602,10 @@ function PowerPanel({ d }: { d: CouncilData }) {
             <span class="small" style={{ width: "3.2rem", textAlign: "right" }}>{tot ? pct(est[ch.id] / tot) : "–"}</span>
           </label>
         ))}
-        {onRoll ? <div><button class="primary" disabled={!tot} onClick={submit}>{mine ? "Update my estimate" : "Submit estimate"}</button></div>
+        {onRoll ? (!d.weights?.sealed || d.weights.sealed.closed) && <div><button class="primary" disabled={!tot} onClick={submit}>{mine ? "Update my estimate" : "Submit estimate"}</button></div>
           : <p class="callout warn small">{me && d.participants.includes(me) ? "The facilitator needs to add you to the roll first." : "Join a stakeholder group to take part."}</p>}
+        {d.weights && <SealedCouncilControls issue={d.weights} initialEmpty={!Object.keys(d.weights.ballots).length}
+          payload={tot ? JSON.stringify(estimateBallot(est)) : null} />}
         <Info title="How the voting power is worked out">Voting power is the <b>median</b> of everyone's estimate for each group, so a few extreme estimates can't swing it. Estimates are public ballots on the council's estimate issue (<span class="mono">{d.weights?.id}</span>); anyone can recompute the median. Footnote [c] of the design doc argues validators should weigh more than other groups because they secure the network — this is where the participants decide how much more.</Info>
       </div>
     </div>
@@ -781,7 +784,7 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
         <div class="section card">
           <h3>Facilitator</h3>
           <div class="row">
-            {ph.phase === "deliberate" && <button class="primary" onClick={() => setPhase("vote")}>Open voting now</button>}
+            {ph.phase === "deliberate" && (!args?.sealed || args.sealed.closed) && <button class="primary" onClick={() => setPhase("vote")}>Open voting now</button>}
             {ph.phase !== "deliberate" && <button onClick={() => setPhase("deliberate", true)}>Back to deliberation</button>}
             {(ph.phase === "vote" || ph.phase === "decided") && <button class={ph.phase === "decided" ? "primary" : ""} onClick={() => setRecording(true)}>Record the decision</button>}
             {rec.hold && <button onClick={() => setPhase("deliberate")}>Let the gates move it again</button>}
@@ -822,7 +825,9 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
   const endorse: Record<string, number> = {};
   for (const b of Object.values(args.ballots)) for (const r of b) endorse[r] = (endorse[r] ?? 0) + 1;
   const mine = (me && args.ballots[me]) || [];
-  const canAct = open && !!me && args.voters.includes(me);
+  const eligible = open && !!me && args.voters.includes(me);
+  const sealing = !!args.sealed && !args.sealed.closed;
+  const canAct = eligible && !sealing;
   const toggle = (raw: string) => {
     const next = mine.includes(raw) ? mine.filter((x) => x !== raw) : [...mine, raw];
     act(mine.includes(raw) ? "Withdrawing endorsement" : "Endorsing", (t) => G.cast(args.id, next, t), { risk: "routine", key: `endorse:${args.id}` });
@@ -853,7 +858,7 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
           </div>
         );
       })}
-      {canAct && (
+      {eligible && (
         <div class="card soft stack" style={{ marginTop: "1rem" }}>
           <b>Add a point</b>
           <div class="row">
@@ -862,10 +867,12 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
           </div>
           <div class="row">
             <input class="grow" value={text} placeholder="One clear point" onInput={(e) => setText((e.target as HTMLInputElement).value)} />
-            <button disabled={!text.trim()} onClick={() => { const t0 = text.trim(); setText(""); act("Adding your point", (t) => G.addOption(args.id, encodeArg(side, opt, t0), t), { risk: "routine", key: `point:${args.id}:${t0}` }); }}>Add</button>
+            {!sealing && <button disabled={!text.trim()} onClick={() => { const t0 = text.trim(); setText(""); act("Adding your point", (t) => G.addOption(args.id, encodeArg(side, opt, t0), t), { risk: "routine", key: `point:${args.id}:${t0}` }); }}>Add</button>}
           </div>
         </div>
       )}
+      {open && <SealedCouncilControls issue={args} initialEmpty={!args.options.length && !Object.keys(args.ballots).length}
+        payload={eligible && text.trim() && i.options.includes(opt) ? encodeArg(side, opt, text.trim()) : null} />}
     </div>
   );
 }
@@ -979,6 +986,7 @@ function AddStakeholderGroup({ d }: { d: CouncilData }) {
   const me = myAddr.value;
   const [adding, setAdding] = useState(false);
   if (!me || me !== (d.weights?.by ?? d.group.admins[0])) return null;
+  if (d.weights?.sealed && !d.weights.sealed.closed) return null;
   return (
     <div style={{ marginTop: ".8rem" }}>
       <button onClick={() => setAdding(true)}>＋ Add a stakeholder group</button>

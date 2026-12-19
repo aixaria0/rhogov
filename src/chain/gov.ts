@@ -12,6 +12,8 @@
 // "fromDeployerId"), so a write can only ever touch the caller's own row.
 
 import * as core from "./rgov-core.js";
+import { installCouncilIssueProgram } from "./council-workflows-rho.js";
+import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
 import { RNode, type RhoValue, type Tick } from "./node";
@@ -147,6 +149,7 @@ export interface Issue {
   guests: string[];
   ballots: Record<string, string[]>;
   results: Record<string, RhoValue>;
+  sealed?: SealedRound;
   /** Every change to the roll, logged by Issue/4 with how many ballots were already in. Empty on older contracts. */
   rollLog: { seq: number; voters: number; ballotsBefore: number }[];
 }
@@ -230,6 +233,24 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
   const i = raw as Record<string, any>;
   const ballots: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(asMap(i.ballots))) ballots[k] = asList(v as RhoValue).map(String);
+  const options = asList(i.options).map(String);
+  const r = asMap(i.sealed);
+  const sealed: SealedRound | undefined = typeof r.nonce === "string" && typeof r.commitUntil === "number" && typeof r.revealUntil === "number"
+    ? { nonce: r.nonce, commitUntil: r.commitUntil, revealUntil: r.revealUntil,
+        commits: asMap(r.commits) as Record<string, string>, reveals: asMap(r.reveals) as Record<string, string>,
+        withdrawn: keys(r.withdrawn), closed: r.closed === true } : undefined;
+  if (sealed?.closed) {
+    for (const addr of Object.keys(sealed.reveals).sort()) {
+      const wire = sealed.reveals[addr];
+      if (typeof wire !== "string") continue;
+      const text = core.channelText.decode(wire);
+      if (i.mode === "estimate" && !Object.hasOwn(ballots, addr)) {
+        const estimate = readSealedEstimate(text, options);
+        if (estimate.length) ballots[addr] = estimate;
+      }
+      if (i.mode === "args" && !options.includes(text)) options.push(text);
+    }
+  }
   return {
     id,
     gid: String(i.gid ?? ""),
@@ -237,11 +258,12 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     by: String(i.by ?? ""),
     status: i.status === "closed" ? "closed" : i.status === "locked" ? "locked" : "open",
     mode: i.mode === "ranked" ? "ranked" : "approval",
-    options: asList(i.options).map(String),
+    options,
     voters: keys(i.voters),
     guests: keys(i.guests),
     ballots,
     results: asMap(i.results),
+    ...(sealed ? { sealed } : {}),
     rollLog: asList(i.rollLog).map((e) => asMap(e)).map((e) => ({ seq: Number(e.seq ?? 0), voters: Number(e.voters ?? 0), ballotsBefore: Number(e.ballotsBefore ?? 0) })),
   };
 }
@@ -522,6 +544,18 @@ export class Gov {
 
   // --- issues ----------------------------------------------------------------
 
+  private sealedFeature?: Promise<boolean>;
+  supportsSealedRounds(): Promise<boolean> {
+    return (this.sealedFeature ??= this.node.explore(core.readProgram(this.c.issue, "sealedSupported"))
+      .then(v => v[0] === true).catch(e => { this.sealedFeature = undefined; throw e; }));
+  }
+
+  sealedRound(iid: string, action: "start" | "commit" | "withdraw" | "reveal" | "finish", args: (string | number)[], t?: (s: string) => void) {
+    const wire = `[${args.map((x, index) => typeof x === "string"
+      ? q(action === "reveal" && index === 1 ? sealedPayload(x) : x) : String(x)).join(", ")}]`;
+    return this.write(this.c.issue, "sealed", [q(iid), q(action), wire], t);
+  }
+
   async issueIds(gid: string): Promise<string[]> { return asList(await this.read(this.c.issue, "issuesOf", [q(gid)])).map(String); }
   async issue(iid: string): Promise<Issue | null> { return toIssue(iid, await this.read(this.c.issue, "issueOf", [q(iid)])); }
   async issues(gid: string): Promise<Issue[]> {
@@ -683,7 +717,7 @@ export class Gov {
   static async install(nodeUrl: string, key: string, onTick?: (s: string) => void,
     opts: { resume?: string; onSubmitted?: (sig: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
     const node = new RNode(nodeUrl, opts.genesis);
-    const term = forDeploy([core.installInboxProgram(), core.installGroupProgram(), core.installIssueProgram()].join("\n|\n"));
+    const term = forDeploy([core.installInboxProgram(), core.installGroupProgram(), installCouncilIssueProgram()].join("\n|\n"));
     onTick?.(opts.resume ? "Looking for the community you started earlier…" : "installing Inbox, Group and Issue…");
     if (!opts.resume) await gate(term, onTick);
     // Measured: each install uses ~390k phlo, so three fit in 2M with room to spare.

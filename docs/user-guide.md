@@ -487,6 +487,20 @@ estimates can't swing it.
 
 ![Voting power](images/council-power.png)
 
+### A sealed first round
+
+When a community's Issue contract supports sealed rounds, the facilitator can
+open one before collecting the first voting-power estimates or initial pros and
+cons. Set a commit window and a reveal window in blocks. Participants can submit
+a private commitment, withdraw it before revealing, or sit out. Use the same
+browser and signing key to reveal your saved entry during the reveal window.
+
+The contract verifies each reveal against its author's commitment. The Council
+displays the verified entries after the round is finished. Anyone can finish
+the round once the reveal window ends, including when some people miss it. The
+normal public deliberation and voting workflows can then continue. Communities
+using an earlier Issue contract retain their existing public workflows.
+
 ### Adding a stakeholder group later
 
 A council can grow. The facilitator opens the **Stakeholder groups** tab and
