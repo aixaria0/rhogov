@@ -173,7 +173,16 @@ export function JoinButton({ g }: { g: Group }) {
       : G.join(g.id, displayName.value || "member", t),
       { risk: "consequential", key: term, done: `You're a member of ${g.name}.` });
   };
-  return <button class="primary" onClick={join}>Join group</button>;
+  return <><button class="primary" onClick={join}>Join group</button><DeclineInvitation g={g} /></>;
+}
+
+export function DeclineInvitation({ g }: { g: Group }) {
+  const G = gov.value!;
+  const me = myAddr.value;
+  const supported = useAsync(() => G.supportsVoluntaryExit(), [G]).data === true;
+  if (!supported || !me || !g.invited.includes(me) || isMemberOf(g, me)) return null;
+  return <button onClick={() => act(`Declining the invitation to ${g.name}`, t => G.declineInvitation(g.id, t),
+    { risk: "consequential", key: `decline:${g.id}`, done: "Invitation declined." })}>Decline invitation</button>;
 }
 
 function Votes({ g, issues, member }: { g: Group; issues: Issue[]; member: boolean }) {
@@ -521,6 +530,10 @@ function About({ g }: { g: Group }) {
   const G = gov.value!;
   const me = myAddr.value;
   const v4 = useV4();
+  const voluntaryExit = useAsync(() => G.supportsVoluntaryExit(), [G]).data === true;
+  const [successor, setSuccessor] = useState("");
+  const ready = !!me && (g.adminReady ?? []).includes(me);
+  const candidates = g.members.filter(m => m.addr !== me && (g.adminReady ?? []).includes(m.addr));
   // The last admin leaving while others remain strands the group: nobody could
   // invite or promote again. Group/4 refuses it; older contracts allow it.
   const strands = !!me && g.admins.length === 1 && g.admins[0] === me && g.members.length > 1;
@@ -534,12 +547,32 @@ function About({ g }: { g: Group }) {
           <div><b>Stored in:</b> <span class="mono">{G.c.group}</span></div>
         </div>
       </div>
-      {isMemberOf(g, me) && (strands && v4
+      {voluntaryExit && isMemberOf(g, me) && !g.admins.includes(me!) && <div>
+        <button onClick={() => act(ready ? "Withdrawing admin availability" : "Offering to take over as admin",
+          t => G.setAdminReady(g.id, !ready, t), { risk: "consequential", key: `admin-ready:${g.id}` })}>
+          {ready ? "Withdraw admin availability" : "Offer to take over as admin"}
+        </button>
+      </div>}
+      {isMemberOf(g, me) && (strands && voluntaryExit
+        ? <div class="stack">
+            <p class="small muted">You're the only admin. Choose a member who has offered to take over. Leaving transfers the role and withdraws your live delegations.</p>
+            {candidates.length > 0 && <label class="field">Successor
+              <select value={successor} onChange={e => setSuccessor(e.currentTarget.value)}>
+                <option value="">Choose a willing member</option>
+                {candidates.map(m => <option value={m.addr} key={m.addr}>{nameOf(m.addr)}</option>)}
+              </select>
+            </label>}
+            <div><button class="danger" disabled={!candidates.some(m => m.addr === successor)} onClick={() => act(`Leaving ${g.name}`,
+              t => G.leaveWithSuccessor(g.id, successor, t), { risk: "irreversible", key: `leave:${g.id}`,
+                confirm: `Make ${nameOf(successor)} an admin and leave ${g.name}?` }).then(r => r !== undefined && go("/groups"))}>Leave group</button></div>
+          </div>
+        : strands && v4
         ? <div class="stack" style={{ gap: ".3rem" }}><div><button class="danger" disabled>Leave group</button></div>
             <p class="small muted">You're the only admin. Make someone else an admin first (<a href={href("g", g.id, "members")}>Members & trust</a>); the group's contract refuses to let its last admin leave while others remain, because nobody could invite or promote afterwards.</p></div>
         : <div><button class="danger" onClick={() => act(`Leaving ${g.name}`, (t) => G.leave(g.id, t), { risk: "irreversible", key: `leave:${g.id}`,
             confirm: strands
               ? `You're the only admin of ${g.name}. If you leave, nobody can invite or promote anyone in it again. Make someone else an admin first (Members & trust). Leave anyway?`
+              : voluntaryExit ? `Leave ${g.name} and withdraw your standing and issue delegations?`
               : `Leave ${g.name}? Your standing delegation in this group is dropped too.` }).then((r) => r !== undefined && go("/groups"))}>Leave group</button></div>)}
       <p class="small"><a href={href("g", g.id, "members")}>Members and trust →</a></p>
     </div>

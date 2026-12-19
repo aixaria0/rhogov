@@ -1,7 +1,8 @@
 // errors.ts — what a failed chain read actually means.
 //
 // RNode.request() turns a non-2xx answer into an Error whose message is the
-// node's own body. The status code is not kept, so the words are the evidence.
+// node's own body. The UI classifies the message; the HTTP status is also
+// retained by NodeError for the read-only admission retry.
 // Two of those words look alike to a user but are opposites:
 //
 //   - the node did not answer at all (network, timeout) — it may have moved;
@@ -21,7 +22,7 @@ const UNREACHABLE = /can't reach the node|failed to fetch|no answer in|\bnetwork
 //   available); new deploy and explore work is refused while the node is throttled
 // Older builds say "critical floor"; the status code is matched too, for a node
 // that ever answers with the code but not the sentence.
-const BUSY = /\bresource state (?:throttled|critical|unavailable)\b|\bthrottled\b|\b(?:throttle|critical) floor\b|\bheadroom below\b|\bHTTP (?:429|503)\b/i;
+const BUSY = /\bresource state (?:throttled|critical|unavailable)\b|\bthrottled\b|\b(?:throttle|critical) floor\b|\bheadroom below\b|\bHTTP (?:429|503)\b|\bexplore execution budget exhausted\b|\bHTTP in-flight capacity exhausted\b|\bnode too busy to read\b/i;
 
 /** Classify the message on a failed read. `contracts` is the residual case, not a guess. */
 export function chainFailure(error: string): ChainFailure {
@@ -30,4 +31,12 @@ export function chainFailure(error: string): ChainFailure {
   if (BUSY.test(error)) return "busy";
   if (UNREACHABLE.test(error)) return "unreachable";
   return "contracts";
+}
+
+/** Retry only admission refusals on the Explore endpoint, never a deploy or an
+ * arbitrary execution failure. Older nodes may return a named refusal as a string. */
+export function exploreAdmissionRefusal(message: string, httpStatus?: number): boolean {
+  if (httpStatus !== undefined) return httpStatus === 429 || httpStatus === 503;
+  return /^(?:explore execution budget exhausted|HTTP in-flight capacity exhausted|throttled)\.?$/i.test(message.trim())
+    || /^resource state (?:throttled|critical|unavailable)\b/i.test(message.trim());
 }
