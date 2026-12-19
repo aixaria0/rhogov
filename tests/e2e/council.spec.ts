@@ -1,7 +1,8 @@
 // Multi-stakeholder governance end to end, three people in three browsers:
 // council → stakeholder groups → voting-power estimates (median) →
 // deliberation (pros/cons) → stakeholder-weighted vote → decision of record.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("a council reaches a decision of record across stakeholder groups", async ({ browser }) => {

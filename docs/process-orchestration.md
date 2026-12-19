@@ -103,6 +103,14 @@ rules, process templates and rules of change are not in the format yet. The form
    "purpose": "…", "chambers": [ … ]}]}
 ```
 
+Version 1 accepts an optional definition-level `charter` object with
+`version`, `clause` and `outcomeRule`. The built-in rholo template includes
+the voluntary charter. A file without `charter` uses that same charter in the
+load preview and on each newly created council. The source `.definition`
+record carries the full definition. Other councils store their inherited
+charter with their placement, including when created later. Exports include
+the charter. [Council charter in the user guide](user-guide.md#voluntary-collective-intelligence-charter)
+
 ## Councils for rholo governance
 
 Each stakeholder group in the rholo design gets a council, and each comes with sub-councils
