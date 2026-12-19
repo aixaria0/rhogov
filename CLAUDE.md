@@ -99,10 +99,9 @@ tests/        unit.ts   chain-check.ts (live API)   e2e/*.spec.ts (Playwright, f
     question from `risk` was tried and removed: it is confirm fatigue, and a dialog is
     more often dismissed unread than read. An explanation belongs in the screen or modal
     the person is already looking at.
-  - Never advise repeating a write that may still land:
-  `RNode.deploy` throws `StillUnknown` (keep the signature, don't retry), `NotCarried` (safe
-  to retry) or `DeployFailed` (ran and failed, fee charged). A reasonless refusal is
-  checked for 2 minutes before either verdict.
+  - Keep the signature and original genesis through ambiguous responses and timeouts.
+    An inclusion is provisional. A finalized failure is `DeployFailed` and still charges
+    phlo. Check settlement before clearing the receipt or presenting success.
   - It shows the centred, draggable progress card ("Waiting N s") and refreshes after the
     write.
   - On failure it shows a persistent error card and logs to `recentErrors`.

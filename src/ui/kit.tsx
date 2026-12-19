@@ -163,7 +163,8 @@ const TICK: Record<string, string> = {
   Pooled: "In the node's queue, waiting for a block…",
   "Block not yet available": "Waiting for a block…",
   waiting: "Waiting for a block…",
-  slow: "Still not in a block after 4 minutes: the network is slow. rhogov keeps checking; don't repeat this, or it could happen twice.",
+  finalizing: "Included in a block. Waiting for finality…",
+  slow: "Still waiting for finality after 4 minutes. rhogov keeps checking; don't repeat this, or it could happen twice.",
   unconfirmed: "The node didn't confirm it, but it may have been carried anyway. Checking for it before anything else…",
 };
 
@@ -197,12 +198,13 @@ const stillUnknown = (e: unknown) => e instanceof StillUnknown || !(e instanceof
  * the answer is a card (the list it was in is gone); until then, the text is returned.
  */
 export async function checkPending(p: PendingWrite): Promise<string> {
-  const st = await new RNode(p.node).deployStatus(p.sig);
-  if (st === "waiting") return "Not in a block yet. It may still be carried, so don't repeat it yet.";
+  if (!p.genesis) return "This saved write predates chain tracking. Keep its signature and check the original network.";
+  const st = await new RNode(p.node, p.genesis).deployStatus(p.sig);
+  if (st === "waiting") return "Finality is still unconfirmed. Keep this receipt and check again later.";
   forgetPending(p);
   refresh(true);
   if (st === "landed") notify(`It landed: ${p.title}`, "It was recorded on chain.", "info");
-  else notify(`It failed: ${p.title}`, "It ran in a block and failed, so nothing changed; its fee was charged. You can do it again.", "info");
+  else notify(`It failed: ${p.title}`, "The deploy finalized with an error and its fee was charged.", "info");
   return "";
 }
 
@@ -296,8 +298,8 @@ export async function act<T>(
         if (!reviewBeforeSign.value || opts.risk === "routine") return true;
         return await new Promise<boolean>((resolve) => { reviews.value = [...reviews.value, { title, term, resolve }]; });
       },
-      signed: (sig: string) => {
-        signed = { id, title, node, addr, sig, at: Date.now() };
+      signed: (sig: string, genesis?: string) => {
+        signed = { id, title, node, addr, sig, genesis, at: Date.now() };
         if (opts.receipt !== false) keepPending(signed);
       },
     });

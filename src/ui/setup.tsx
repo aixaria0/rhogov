@@ -6,12 +6,13 @@ import { Gov } from "../chain/gov";
 import { generateKey, isValidKey, revAddressOf } from "../chain/keys";
 import { decryptKeystore, looksLikeKeystore } from "../chain/keystore";
 import { nameError } from "../chain/people";
-import { RNode, StillUnknown, type NodeStatus } from "../chain/node";
+import { DeployFailed, DeployRefused, RNode, type NodeStatus } from "../chain/node";
 import {
-  NETWORKS, R_WALLET, acceptChain, active, addCommunity, chainIdOf, communities, displayName, earlier, nodeBase, knownGenesis, keyName, myAddr, parseInvite, secretKey, setKey,
+  NETWORKS, R_WALLET, acceptChain, active, addCommunity, communities, displayName, earlier, nodeBase, knownGenesis, keyName, myAddr, parseInvite, secretKey, setKey,
   setSetupNode, setupNode,
 } from "../state";
 import { Copy, Info, Spinner, act, go, notify, short } from "./kit";
+import { REFUSED, ReceiptRefused } from "./pending-writes";
 
 export { setupNode, setSetupNode };
 
@@ -202,16 +203,32 @@ export function Balance({ node, addr, onBalance }: { node: string; addr: string;
 
 // --- community ----------------------------------------------------------------
 
-/**
- * Where an unconfirmed install is remembered: per chain, so a reset's leftovers
- * aren't offered on the new one. Until the chain is known, and for reminders
- * from before #89, it is the node URL alone.
- */
-export const pendingInstallKey = (node: string, addr: string | null) => `rhogov:pending-install:${chainIdOf(node).replace(/#$/, "")}:${addr}`;
+type PendingInstall = { sig: string; name: string; genesis?: string };
+
+const acceptedGenesis = (node: string) => knownGenesis.value[nodeBase(node)];
 const legacyPendingKey = (node: string, addr: string | null) => `rhogov:pending-install:${node}:${addr}`;
-/** The remembered install for this chain and key, or one remembered before #89 for this node. Throws if unreadable. */
-export const readPendingInstall = (node: string, addr: string | null): unknown =>
-  JSON.parse(localStorage.getItem(pendingInstallKey(node, addr)) ?? localStorage.getItem(legacyPendingKey(node, addr)) ?? "null");
+export const pendingInstallKey = (node: string, addr: string | null) => {
+  const genesis = acceptedGenesis(node);
+  return genesis ? `rhogov:pending-install:${nodeBase(node)}#${genesis}:${addr}` : legacyPendingKey(node, addr);
+};
+
+/** Recover a receipt scoped to the accepted genesis. Keep older URL-only receipts without trusting their chain. */
+export function readPendingInstall(node: string, addr: string | null): PendingInstall | null {
+  const genesis = acceptedGenesis(node), key = pendingInstallKey(node, addr);
+  const scoped = genesis ? localStorage.getItem(key) : null;
+  const raw = scoped ?? localStorage.getItem(legacyPendingKey(node, addr));
+  if (raw === null) return null;
+  const record = JSON.parse(raw);
+  if (!record || typeof record.sig !== "string" || !record.sig || typeof record.name !== "string") {
+    throw new ReceiptRefused(REFUSED);
+  }
+  return { sig: record.sig, name: record.name, genesis: scoped !== null ? record.genesis ?? genesis : undefined };
+}
+
+function installReminder(node: string, addr: string | null) {
+  try { return { pending: readPendingInstall(node, addr), unreadable: false }; }
+  catch { return { pending: null, unreadable: true }; }
+}
 
 export function CommunityForm({ node }: { node: string }) {
   const [tab, setTab] = useState<"join" | "start">("join");
@@ -221,46 +238,67 @@ export function CommunityForm({ node }: { node: string }) {
   const [bal, setBal] = useState<number | null | undefined>(undefined);
   const invite = parseInvite(link);
   const join = () => { if (invite) { addCommunity(invite); go("/"); } };
-  // An install that was sent but never confirmed (a stalled network, a closed
-  // tab): remembered, so pressing Start again looks for it rather than paying
-  // for a second set of contracts.
-  const pendingKey = pendingInstallKey(node, myAddr.value);
-  const [pending, setPending] = useState<{ sig: string; name: string } | null>(() => { try { return readPendingInstall(node, myAddr.value) as { sig: string; name: string } | null; } catch { return null; } });
-  const remember = (p: { sig: string; name: string } | null) => {
-    setPending(p);
+  const addr = myAddr.value;
+  const pendingKey = pendingInstallKey(node, addr);
+  const [reminder, setReminder] = useState(() => installReminder(node, addr));
+  const { pending, unreadable } = reminder;
+  useEffect(() => { setReminder(installReminder(node, addr)); }, [node, addr, pendingKey]);
+  const remember = (record: PendingInstall | null) => {
     try {
-      localStorage.removeItem(legacyPendingKey(node, myAddr.value));
-      if (p) localStorage.setItem(pendingKey, JSON.stringify(p)); else localStorage.removeItem(pendingKey);
-    } catch { /* storage refused */ }
+      if (record) {
+        const text = JSON.stringify(record);
+        localStorage.setItem(pendingKey, text);
+        if (localStorage.getItem(pendingKey) !== text) throw new ReceiptRefused(REFUSED);
+      } else {
+        localStorage.removeItem(pendingKey);
+        localStorage.removeItem(legacyPendingKey(node, addr));
+      }
+    } catch { throw new ReceiptRefused(REFUSED); }
+    setReminder({ pending: record, unreadable: false });
   };
   const start = async () => {
     const key = secretKey.value;
-    const cname = (pending?.name ?? name).trim();
+    const saved = installReminder(node, addr);
+    const original = saved.pending;
+    const cname = (original?.name ?? name).trim();
     if (!key || !cname) return;
+    if (saved.unreadable || (original && (!original.genesis || original.genesis !== acceptedGenesis(node)))) {
+      notify("Community install needs its saved chain", "Check the saved install on its original network before sending another one.", "error");
+      return;
+    }
+    const genesis = original?.genesis ?? acceptedGenesis(node);
+    if (!genesis) {
+      notify("Chain identity is still unknown", "Wait for the network's genesis to be read before signing.", "error");
+      return;
+    }
     setBusy(true);
-    let unknown = false;
-    const uris = await act("Starting your community", async (t) => {
-      try {
-        return await Gov.install(node, key, t, {
-          resume: pending?.sig,
-          genesis: knownGenesis.value[nodeBase(node)],
-          onSubmitted: (sig) => remember({ sig, name: cname }),
-        });
-      } catch (e) {
-        // Still unknown: keep remembering it. Definitely not carried, or failed: forget it.
-        if (e instanceof StillUnknown) unknown = true; else remember(null);
-        throw e;
+    try {
+      const uris = await act("Starting your community", async (t) => {
+        try {
+          return await Gov.install(node, key, t, {
+            resume: original?.sig, genesis,
+            onSubmitted: (sig, originalGenesis) => remember({ sig, name: cname, genesis: originalGenesis }),
+          });
+        } catch (e) {
+          if (e instanceof DeployFailed || e instanceof DeployRefused) remember(null);
+          throw e;
+        }
+      }, { risk: "irreversible", key: `install:${node}:${addr}`, done: "Three contracts installed: Inbox, Group, Issue.", receipt: false });
+      if (uris) {
+        addCommunity({ name: cname, node, chain: genesis, ...uris });
+        remember(null);
+        go("/groups");
       }
-    }, { risk: "irreversible", key: `install:${node}:${myAddr.value}`, done: "Three contracts installed: Inbox, Group, Issue.", receipt: false });
-    setBusy(false);
-    if (uris) { remember(null); addCommunity({ name: cname, node, ...uris }); go("/groups"); }
-    else if (!unknown) remember(null);
+    } finally { setBusy(false); }
   };
   // The button below is disabled for four different reasons and used to say none of them: a
   // person who typed a name with REV in hand saw a dead button and had to guess. Name the
   // reason, so it is answerable from the screen — which is also what makes a failing test's
   // snapshot say what went wrong instead of only that nothing could be clicked.
-  const blocked = !(pending?.name ?? name).trim() ? "Type a name for the community first."
+  const blocked = unreadable ? REFUSED
+    : pending && (!pending.genesis || pending.genesis !== acceptedGenesis(node)) ? "This saved install needs its original chain before it can be checked."
+    : !acceptedGenesis(node) ? "Waiting for the network’s genesis before signing."
+    : !(pending?.name ?? name).trim() ? "Type a name for the community first."
     : busy ? "An install is already running — the card on screen follows it."
     : !secretKey.value ? "This browser has no key yet. Go back a step and create or bring one."
     : (!pending && bal != null && bal < INSTALL_NEEDS) ? "Not enough REV for the install's fee yet — see the note above."
@@ -286,7 +324,9 @@ export function CommunityForm({ node }: { node: string }) {
           {pending && (
             <div class="callout warn small stack">
               <span>You started <b>{pending.name}</b> earlier and it hasn't confirmed yet. <b>Look for “{pending.name}”</b> checks whether it was carried, instead of installing another (which would cost again).</span>
-              <span><button class="ghost small" onClick={() => { if (confirm(`Forget "${pending.name}" and install a new community? If the earlier one is carried later, you'll have paid for both.`)) remember(null); }}>Forget it and start fresh</button></span>
+              <span><button class="ghost small" onClick={() => { if (confirm(`Forget "${pending.name}" and install a new community? If the earlier one is carried later, you'll have paid for both.`)) {
+                try { remember(null); } catch { notify("Could not clear the receipt", REFUSED, "error"); }
+              } }}>Forget it and start fresh</button></span>
             </div>
           )}
           <label class="field">Community name

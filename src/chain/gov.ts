@@ -766,7 +766,7 @@ export class Gov {
    * soon as it exists, so the caller can remember it.
    */
   static async install(nodeUrl: string, key: string, onTick?: (s: string) => void,
-    opts: { resume?: string; onSubmitted?: (sig: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
+    opts: { resume?: string; onSubmitted?: (sig: string, genesis: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
     const node = new RNode(nodeUrl, opts.genesis);
     const term = forDeploy([core.installInboxProgram(), installGroupExitProgram(), installCouncilIssueProgram()].join("\n|\n"));
     onTick?.(opts.resume ? "Looking for the community you started earlier…" : "installing Inbox, Group and Issue…");
