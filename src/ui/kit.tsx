@@ -400,7 +400,7 @@ export function ChainError({ error, retry, retrying = false }: { error: string; 
       <b>Couldn't read the chain for {c.name}.</b>
       <span class="small">
         {failure === "busy"
-          ? <>Its network, <span class="mono">{c.node}</span>, answered but is refusing reads right now because it is under resource pressure. That is temporary, and it does not mean {c.name}'s contracts are gone. Wait a moment and press Retry.</>
+          ? <>Its network, <span class="mono">{c.node}</span>, answered but is refusing reads right now because it is at capacity or under resource pressure. That is temporary, and it does not mean {c.name}'s contracts are gone. Wait a moment and press Retry.</>
           : failure === "unreachable"
             ? <>Its network, <span class="mono">{c.node}</span>, isn't answering. It may be down for a moment, or it may have moved (a local node restarted on another port, say).</>
             : <>Its network, <span class="mono">{c.node}</span>, answered, but {c.name}'s contracts didn't. They may not exist on this network (a reset test network loses everything), or the community was entered with a wrong address.</>}

@@ -16,6 +16,7 @@
 // both forms").
 
 import { type DeployData, revAddressOf, signDeployData, signLegacyDeployData } from "./keys";
+import { exploreAdmissionRefusal } from "./errors";
 import TESTNET_RELEASE from "./releases/testnet.json" with { type: "json" };
 
 export type RhoValue =
@@ -74,7 +75,11 @@ export interface NodeStatus {
   autopropose?: boolean;
 }
 
-export class NodeError extends Error {}
+export class NodeError extends Error {
+  constructor(message: string, public readonly httpStatus?: number, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
 
 const rev = (dust: number) => `${(dust / 1e8).toLocaleString(undefined, { maximumFractionDigits: 4 })} REV`;
 
@@ -146,7 +151,7 @@ export class RNode {
     const text = await res.text();
     let body: unknown;
     try { body = JSON.parse(text); } catch { body = text; }
-    if (!res.ok) throw new NodeError(typeof body === "string" ? body.slice(0, 400) : `HTTP ${res.status}`);
+    if (!res.ok) throw new NodeError(typeof body === "string" ? body.slice(0, 400) : `HTTP ${res.status}`, res.status);
     return body;
   }
 
@@ -225,15 +230,36 @@ export class RNode {
       if (typeof r === "string") throw new NodeError(r);
       return (((r ?? {}) as { expr?: unknown[] }).expr ?? []).map(decode);
     };
-    const blockHash = await this.latestHash().catch(() => null);
-    if (blockHash) {
-      try {
-        return pick(await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false }));
-      } catch (e) {
-        if (!/not found|404|unknown route/i.test((e as Error).message)) throw e;
+    let blockHash = await this.latestHash().catch(() => null);
+    const readOnce = async () => {
+      if (blockHash) {
+        try {
+          return pick(await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false }));
+        } catch (e) {
+          // A busy response is not an absent route. Keep the same read anchor.
+          if (!(e instanceof NodeError) || exploreAdmissionRefusal(e.message, e.httpStatus)
+              || !(e.httpStatus === 404 || /not found|404|unknown route/i.test(e.message))) throw e;
+          blockHash = null; // older node: the finalized endpoint is the fallback
+        }
+      }
+      return pick(await this.post("/api/explore-deploy", term));
+    };
+
+    // A read-only term may be retried after admission refusal. In-flight
+    // admission on Rholo answers 429 with Retry-After: 1; jitter avoids having
+    // concurrent screen reads all contend for the slot again at the same time.
+    // This loop never surrounds signing, deployment, or settlement.
+    const backoff = [1000, 2000];
+    for (let attempt = 0; ; attempt++) {
+      try { return await readOnce(); }
+      catch (e) {
+        if (!(e instanceof NodeError) || !exploreAdmissionRefusal(e.message, e.httpStatus)) throw e;
+        if (attempt >= backoff.length) {
+          throw new NodeError("Node too busy to read right now. Wait a moment and try again.", e.httpStatus, { cause: e });
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, backoff[attempt] + Math.floor(Math.random() * 201)));
       }
     }
-    return pick(await this.post("/api/explore-deploy", term));
   }
 
   /** Sign and submit. Returns the deploy's signature, which is how it is found again. */
