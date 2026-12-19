@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Gov } from "../src/chain/gov";
 import { chamberBallots } from "../src/chain/council";
 import { revAddressOf } from "../src/chain/keys";
+import { RNode } from "../src/chain/node";
 import { sealedDigest } from "../src/chain/sealed-council";
 
 const node = "http://127.0.0.1:40403";
@@ -16,8 +17,10 @@ const fixture = (name: string) => {
 };
 const aliceKey = fixture("alice"), bobKey = fixture("bob"), carolKey = fixture("carol");
 const a = revAddressOf(aliceKey), b = revAddressOf(bobKey), c = revAddressOf(carolKey);
-const refs = await Gov.install(node, aliceKey);
-const community = { name: "Sealed Council fixtures", node, ...refs };
+const genesis = await new RNode(node).genesis();
+assert.ok(genesis, "The disposable node did not report a genesis block");
+const refs = await Gov.install(node, aliceKey, undefined, { genesis });
+const community = { name: "Sealed Council fixtures", node, chain: genesis, ...refs };
 const alice = new Gov(community, () => aliceKey);
 const bob = new Gov(community, () => bobKey);
 const carol = new Gov(community, () => carolKey);
@@ -29,8 +32,8 @@ const estimate = JSON.stringify(["council-fixture.users=70", "council-fixture.bu
 const revealText = 'con|Option A|Preserve a "public point" and 10%';
 await alice.openIssue(weights, "council-fixture", "Weights", "estimate", ["council-fixture.users", "council-fixture.builders"], [a, b, c]);
 await alice.openIssue(args, "council-fixture", "Arguments", "args", [], [a, b, c]);
-await alice.sealedRound(weights, "start", [r, 12, 12]);
-await alice.sealedRound(args, "start", [r, 12, 12]);
+await alice.sealedRound(weights, "start", [r, 24, 24]);
+await alice.sealedRound(args, "start", [r, 24, 24]);
 await bob.sealedRound(weights, "commit", [sealedDigest(weights, r, b, n, estimate)]);
 await bob.sealedRound(args, "commit", [sealedDigest(args, r, b, n, revealText)]);
 await carol.sealedRound(args, "commit", [sealedDigest(args, r, c, n, "An unpublished point")]);
@@ -169,7 +172,7 @@ for (const client of [alice,bob,carol]) {
     let signature: string | undefined;
     const clientLimit = opts.phloLimit ?? 1_000_000;
     assert.equal(clientLimit,2_000_000,"policy-capable Issue/5 write budget");
-    const out = await original(term,key,{...opts,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+    const out = await original(term,key,{...opts,onSubmitted:(sig,genesis)=>{signature=sig;opts.onSubmitted?.(sig,genesis);}});
     if (signature) {
       const st = await (await fetch(node+"/api/v1/deploy-status/"+signature)).json();
       const ok = st.ProcessedWithSuccess ?? st.processedWithSuccess;

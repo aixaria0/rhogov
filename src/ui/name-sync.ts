@@ -30,7 +30,7 @@ export async function syncMyName(force = false) {
   if (me !== lastKey) { lastKey = me; failedFor = ""; nameProblem.value = null; }
   running = true;
   try {
-    const node = new RNode(c.node);
+    const node = new RNode(c.node, c.chain);
     learnListed(await G.names().catch(() => ({})));
     const have = await resolveNames(node, [me]).catch(() => null);
     // A key that already has a name keeps it: signing in with an existing key

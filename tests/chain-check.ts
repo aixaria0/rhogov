@@ -6,10 +6,14 @@
 // scripts/localnet/pk.txt, which its wallet.txt funds at genesis. Never use them
 // on a network that holds value.
 import { Gov, makeId, type Community } from "../src/chain/gov";
+import { RNode } from "../src/chain/node";
 import { revAddressOf } from "../src/chain/keys";
+import { localnetExploreQueue, queuedExploreFetch } from "./localnet-explore";
 
 const arg = (f: string, d: string) => { const i = process.argv.indexOf(f); return i >= 0 ? process.argv[i + 1] : d; };
 const NODE = arg("--node", "http://127.0.0.1:40403");
+const explore = localnetExploreQueue(NODE);
+if (explore) globalThis.fetch = queuedExploreFetch(explore, globalThis.fetch);
 const KEYS = {
   alice: "0b60b3ffcc43a607e037c3da3c1ed366261d742288abdf92d53cf80b9e3cf98f",
   bob: "13487106542b1c1472c4af4bf29031ecbad42464a82e38b6f0e18a09bbf54f12",
@@ -26,10 +30,12 @@ const expectErr = async (label: string, p: Promise<unknown>, re: RegExp) => {
 };
 
 const t0 = Date.now();
-const uris = await Gov.install(NODE, KEYS.alice, (s) => process.stdout.write(`\r${s}                    `));
+const genesis = await new RNode(NODE).genesis();
+if (!genesis) throw new Error("The test node has no block-zero genesis.");
+const uris = await Gov.install(NODE, KEYS.alice, (s) => process.stdout.write(`\r${s}                    `), { genesis });
 console.log();
 ok("install three contracts", /^rho:id:/.test(uris.inbox) && /^rho:id:/.test(uris.group) && /^rho:id:/.test(uris.issue), uris);
-const c: Community = { name: "test", node: NODE, ...uris };
+const c: Community = { name: "test", node: NODE, chain: genesis, ...uris };
 const as = (k: keyof typeof KEYS) => new Gov(c, () => KEYS[k]);
 const alice = as("alice"), bob = as("bob"), carol = as("carol");
 
