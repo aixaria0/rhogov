@@ -1,10 +1,10 @@
 // #2 option 2: local file transfer. Read requests are blocked; no node is needed.
 import {
   expect,
-  test,
   type Browser,
   type Page,
 } from "@playwright/test";
+import { test } from "./fixtures";
 import { readFile } from "node:fs/promises";
 import { APP, KEYS } from "./helpers";
 import { revAddressOf } from "../../src/chain/keys";

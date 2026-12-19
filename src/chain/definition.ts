@@ -10,12 +10,14 @@
 // Stored as conventions, like everything else in a council:
 //
 //   the definition   Issue  <councilId>.definition   mode "definition", empty roll;
-//                    its title is URI-encoded JSON {"parent", "source", "def"?}
+//                    its title is URI-encoded JSON with parent, source and
+//                    either the source definition or the inherited charter
 //                    (encoded because this node's rholang parser refuses the
 //                    backslash JSON puts before a quote):
 //                      parent  the parent council's id, or null
 //                      source  the council whose definition issue holds the file
 //                      def     the whole file, on the source council only
+//                      charter inherited charter on the other councils
 //
 // Nothing here adds a contract or moves tallying out of the natives: a council
 // created from a definition is the same groups and issues the New council form
@@ -28,14 +30,32 @@ export const DEFINITION_KIND = "rhogov-council-definition";
 export const definitionIssueId = (cid: string) => `${cid}.definition`;
 export const councilIdOf = (slug: string) => COUNCIL_PREFIX + slug;
 
+export const VOLUNTARY_CHARTER = {
+  version: "1",
+  clause: [
+    "Collective intelligence is the emergent property of free, independent minds voluntarily synthesizing diverse perspectives, never the enforced uniformity of a crowd.",
+    "No protocol, governance gate, or AI agent within quantum-os or rhogov may compel labor, restrict the right to fork or exit, or bind an individual without explicit, revocable consent.",
+    "Shared truth and coordinated action earn legitimacy only through transparent deliberation, preserved dissent, and voluntary alignment.",
+  ].join(" "),
+  outcomeRule: "A decision ratifies a record or a voluntary allocation. Only a member's explicit, revocable opt-in can create a commitment to act.",
+} as const;
+export type CouncilCharter = typeof VOLUNTARY_CHARTER;
+
 export interface ChamberSpec { slug: string; name: string; policy: "open" | "invite" }
 export interface CouncilSpec { slug: string; name: string; purpose: string; parent?: string; later?: boolean; chambers: ChamberSpec[] }
-export interface Definition { kind: typeof DEFINITION_KIND; version: 1; name?: string; councils: CouncilSpec[] }
+export interface Definition { kind: typeof DEFINITION_KIND; version: 1; name?: string; charter?: CouncilCharter; councils: CouncilSpec[] }
 
 /** What a council's `.definition` issue records about it. */
-export interface Placement { parent: string | null; source: string; def?: Definition }
+export interface Placement { parent: string | null; source: string; def?: Definition; charter?: CouncilCharter }
 
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+function readCharter(raw: unknown): CouncilCharter | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const { version, clause, outcomeRule } = raw as Record<string, unknown>;
+  if (version === VOLUNTARY_CHARTER.version && clause === VOLUNTARY_CHARTER.clause
+    && outcomeRule === VOLUNTARY_CHARTER.outcomeRule) return VOLUNTARY_CHARTER;
+}
 
 /**
  * Check a definition before anything is signed. `existing` holds the group ids
@@ -48,6 +68,8 @@ export function checkDefinition(raw: unknown, existing: Set<string> = new Set())
   const r = raw as Record<string, unknown>;
   if (r.kind !== DEFINITION_KIND) errors.push(`"kind" must be "${DEFINITION_KIND}".`);
   if (r.version !== 1) errors.push(`"version" must be 1.`);
+  const charter = readCharter(r.charter);
+  if (r.charter !== undefined && !charter) errors.push(`"charter" must retain the clause and outcome rule of the built-in voluntary charter, version "${VOLUNTARY_CHARTER.version}".`);
   if (!Array.isArray(r.councils) || r.councils.length === 0) return { errors: [...errors, `"councils" must list at least one council.`] };
   const councils: CouncilSpec[] = [];
   const slugs = new Set<string>();
@@ -100,7 +122,15 @@ export function checkDefinition(raw: unknown, existing: Set<string> = new Set())
   }
   if (!councils.some((c) => !c.later)) errors.push(`Every council is marked "later", so loading it would create nothing.`);
   if (errors.length) return { errors };
-  return { def: { kind: DEFINITION_KIND, version: 1, ...(typeof r.name === "string" && r.name.trim() ? { name: r.name.trim() } : {}), councils }, errors };
+  return {
+    def: {
+      kind: DEFINITION_KIND, version: 1,
+      ...(typeof r.name === "string" && r.name.trim() ? { name: r.name.trim() } : {}),
+      ...(charter ? { charter } : {}),
+      councils,
+    },
+    errors,
+  };
 }
 
 /** The council a definition is stored on: the first one created now. */
@@ -124,9 +154,14 @@ export function groupCalls(which: CouncilSpec[]): [string, string[]][] {
  */
 export function issueCalls(def: Definition, which: CouncilSpec[], me: string): [string, string[]][] {
   const source = sourceOf(def);
+  const charter = def.charter ?? VOLUNTARY_CHARTER;
   return which.flatMap((c) => {
     const cid = councilIdOf(c.slug);
-    const placement: Placement = { parent: c.parent ? councilIdOf(c.parent) : null, source, ...(cid === source ? { def } : {}) };
+    const placement: Placement = {
+      parent: c.parent ? councilIdOf(c.parent) : null,
+      source,
+      ...(cid === source ? { def: { ...def, charter } } : { charter }),
+    };
     return [
       ["open", [q(weightsIssueId(cid)), q(cid), q(c.purpose), q("estimate"), qList(c.chambers.map((ch) => chamberId(cid, ch.slug))), qSet([me])]],
       ["open", [q(definitionIssueId(cid)), q(cid), q(encodeURIComponent(JSON.stringify(placement))), q("definition"), "[]", qSet([])]],
@@ -141,7 +176,13 @@ export function readPlacement(title: string | undefined): Placement | null {
     const p = JSON.parse(title.startsWith("%7B") ? decodeURIComponent(title) : title);
     if (!p || typeof p !== "object" || typeof p.source !== "string") return null;
     const def = p.def ? checkDefinition(p.def).def : undefined;
-    return { parent: typeof p.parent === "string" ? p.parent : null, source: p.source, ...(def ? { def } : {}) };
+    const charter = readCharter(p.charter);
+    return {
+      parent: typeof p.parent === "string" ? p.parent : null,
+      source: p.source,
+      ...(def ? { def } : {}),
+      ...(charter ? { charter } : {}),
+    };
   } catch { return null; }
 }
 
@@ -175,7 +216,7 @@ export function exportDefinition(root: string, built: Built[], source?: Definiti
     grew = false;
     for (const c of source.councils) if (c.later && c.parent && have.has(c.parent) && !have.has(c.slug)) { councils.push({ ...c }); have.add(c.slug); grew = true; }
   }
-  return { kind: DEFINITION_KIND, version: 1, ...(name ? { name } : {}), councils };
+  return { kind: DEFINITION_KIND, version: 1, ...(name ? { name } : {}), charter: source?.charter ?? VOLUNTARY_CHARTER, councils };
 }
 
 const sh = (slug: string, name: string, policy: "open" | "invite" = "open"): ChamberSpec => ({ slug, name, policy });
@@ -192,6 +233,7 @@ const STAKE = {
  */
 export const RHOLO_TEMPLATE: Definition = {
   kind: DEFINITION_KIND, version: 1, name: "rholo governance",
+  charter: VOLUNTARY_CHARTER,
   councils: [
     { slug: "rholo-network", name: "rholo Network Council", purpose: "Decide questions that affect more than one stakeholder group in rholo, and refer the rest to the council whose scope covers them.",
       chambers: [STAKE.validators, STAKE.developers, STAKE.users, STAKE.holders, STAKE.providers, STAKE.stewards, STAKE.regulators] },
