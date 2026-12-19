@@ -150,6 +150,29 @@ community's contracts (**Community → Where {name} lives, and entering contract
 (**Community → Enter contract addresses by hand**).
 Both then read and write the same groups, delegations, ratings and ballots.
 
+### Where the quantum is
+
+rhogov is one place where four ideas from the
+[Quantum Logical Framework](https://github.com/rhovision-org/quantum-logical-framework) show up.
+A page stating them once for every repository is proposed in
+[quantum-os#361](https://github.com/rhovision-org/quantum-os/pull/361). In rhogov, each is a reading of a mechanism already described
+above, not a new claim about what that mechanism does:
+
+- **An a priori database of the possible.** An issue's options and every member's delegation, ratings
+  and ballot are held as data in the contracts, so what the community *could* decide is all on record
+  before anything is decided.
+- **Native active inference.** Standing, weights and outcomes are computed by the node's `rho:gov:*`
+  natives in one read-only query (`standingProgram` in `gov.ts`), never by policy in a contract.
+  Calibrated weights from a maximum-relative-entropy (MrE) update are proposed, opt-in, in
+  [#119](https://github.com/rhovision-org/rhogov/issues/119); they are not built, and depend on the
+  `rho:mre:update` native scoped in [rholo#562](https://github.com/rhovision-org/rholo/issues/562).
+- **Strange loops, or reflection.** Anyone can read the community's own record back and recompute
+  its standing and results from it. The result is a reading of that record, not a claim on top of it.
+- **History selection.** What lands on chain is the community's selected history: the votes that
+  were cast and the outcome the natives compute from them. That is what the community decided, not
+  evidence that the decision is right: agreement with no observation behind it carries no information
+  ([quantum-os#354](https://github.com/rhovision-org/quantum-os/issues/354), CC0).
+
 ## Networks
 
 rhogov opens on the **Rholang playground** (`https://playground.rhobot.net`), a public

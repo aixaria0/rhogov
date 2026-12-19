@@ -16,12 +16,12 @@ on:
       target:
         description: "Which node to test against"
         type: choice
-        options: [both, localnet, localnet-lifecycle, localnet-release, playground]
+        options: [both, localnet, localnet-lifecycle, localnet-release, playground, playground-admission]
         default: both
 concurrency: { group: e2e, cancel-in-progress: false }
 jobs:
   localnet:
-    if: github.event_name == 'schedule' || inputs.target != 'playground'
+    if: github.event_name == 'schedule' || (inputs.target != 'playground' && inputs.target != 'playground-admission')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -62,6 +62,7 @@ jobs:
           done
           cat rnode.log; exit 1
       - run: npm run build
+      - run: node --import tsx tests/council-sealed-chain.ts
       - run: npm run test:chain -- --node http://127.0.0.1:40403
         if: inputs.target != 'localnet-release'
       # Diagnose one transient failure without passing a flaky release gate.
@@ -132,6 +133,11 @@ jobs:
       - run: npm run build
       # One run a night keeps the newcomer test inside the faucet's rate limit.
       - run: npm run test:e2e
+        if: inputs.target != 'playground-admission'
+        env: { RHOGOV_NODE: "https://playground.rhobot.net" }
+      - name: Explore admission browser regression (no retries)
+        if: inputs.target == 'playground-admission'
+        run: npm run test:e2e -- --retries=0 --fail-on-flaky-tests tests/e2e/explore-admission.spec.ts
         env: { RHOGOV_NODE: "https://playground.rhobot.net" }
       - if: failure()
         uses: actions/upload-artifact@v4
