@@ -9,6 +9,8 @@ on:
       - 'src/chain/**'
       - 'tests/fedwiki*.test.ts'
       - 'tests/e2e/fedwiki.spec.ts'
+      - 'tests/interop/**'
+      - 'playwright.fedwiki.config.ts'
       - 'package*.json'
       - '.github/workflows/fedwiki.yml'
 jobs:
@@ -57,6 +59,21 @@ jobs:
       - run: npm run build
       - run: npm run test:e2e -- fedwiki.spec.ts
         env: { RHOGOV_NODE: "http://127.0.0.1:40403" }
+
+      - name: Install pinned upstream wiki (test-only)
+        run: npm ci --prefix tests/interop/upstream --install-strategy=shallow --ignore-scripts --no-audit --no-fund
+      - name: Start isolated upstream wiki
+        run: |
+          mkdir -p "$RUNNER_TEMP/fedwiki-data/pages"
+          (node tests/interop/upstream/node_modules/wiki/index.js --host 127.0.0.1 --port 18373 --url http://127.0.0.1:18373 --data "$RUNNER_TEMP/fedwiki-data" > "$RUNNER_TEMP/fedwiki-server.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:18373/smallest-federated-wiki.json >/dev/null && exit 0; sleep 2; done
+          echo "Upstream wiki did not become ready"; exit 1
+      - name: Verify upstream client interoperability and independent recovery
+        run: npx playwright test --config playwright.fedwiki.config.ts
+        env:
+          RHOGOV_NODE: http://127.0.0.1:40403
+          WIKI_TEST_URL: http://127.0.0.1:18373
+          WIKI_TEST_DATA: ${{ runner.temp }}/fedwiki-data
       - if: failure()
         uses: actions/upload-artifact@v4
-        with: { name: fedwiki-localnet, path: "test-results\nrnode.log", retention-days: 14 }
+        with: { name: fedwiki-interop, path: "test-results\nrnode.log", retention-days: 14 }

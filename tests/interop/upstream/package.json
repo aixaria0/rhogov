@@ -1,0 +1,7 @@
+{
+  "name": "rhogov-fedwiki-interop",
+  "private": true,
+  "dependencies": {
+    "wiki": "0.41.1"
+  }
+}
