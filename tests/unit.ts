@@ -17,7 +17,7 @@ import { revAddressOf, signDeployData, signLegacyDeployData } from "../src/chain
 import genesisDeploy from "./fixtures/rholo-genesis-deploy.json";
 import testnetRelease from "../src/chain/releases/testnet.json";
 import { decryptKeystore, encryptKeystore, ethAddressOf, keystoreFileName, looksLikeKeystore } from "../src/chain/keystore";
-import { decode, NotCarried, RNode, type Tick } from "../src/chain/node";
+import { decode, StillUnknown, RNode, type Tick } from "../src/chain/node";
 import { chainFailure } from "../src/chain/errors";
 import { forgetPending, keepPending, pendingFor, pendingWrites, ReceiptRefused, writeId } from "../src/ui/pending-writes";
 
@@ -304,18 +304,58 @@ ok("vote counts: one per person per option, unknown options ignored",
   setActive(null);
 }
 
-// A reasonless refusal that was not carried is safe to retry (#63).
+// A timeout is not terminal. Only finality on the original chain clears a receipt.
 {
-  let caught: unknown;
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const originalTimeout = globalThis.setTimeout;
+  let now = 0;
+  let reads = 0;
+  const genesis = "22".repeat(32);
+  const blockHash = "11".repeat(32);
+  const node = new RNode("http://offline", genesis);
+  try {
+    Date.now = () => now;
+    globalThis.setTimeout = ((fn: () => void, delay = 0) => {
+      now += delay;
+      queueMicrotask(fn);
+      return 0;
+    }) as unknown as typeof setTimeout;
+    globalThis.fetch = async () => { reads++; return new Response("unavailable", { status: 503 }); };
+    let caught: unknown;
+    try { await node.outcome("sig", { timeoutMs: 120_000, unconfirmed: true }); }
+    catch (e) { caught = e; }
+    ok("all settlement reads unavailable keeps the original signature pending",
+      reads > 0 && caught instanceof StillUnknown && caught.sig === "sig" && /Don't repeat/.test(caught.message));
 
-  // This zero-timeout offline check pins the NotCarried message/contract only; the
-  // network path into this branch is covered separately by the browser scenarios.
-  try { await new RNode("http://offline").outcome("sig", { timeoutMs: 0, unconfirmed: true }); }
-  catch (e) { caught = e; }
-
-  ok("not-carried outcome says retry is safe",
-    caught instanceof NotCarried && /safe to try again/i.test(caught.message) && /nothing was charged/i.test(caught.message),
-    caught instanceof Error ? caught.message : caught);
+    let row = { deployId: "sig", stage: "includedUnfinalized", finalized: false, blockHash, settlementConfirmed: false };
+    let executionReads = 0;
+    globalThis.fetch = async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/v1/deploy-settlement/sig") return Response.json(row);
+      if (path === "/api/blocks/0/0") return Response.json([{ blockNumber: 0, blockHash: genesis }]);
+      if (path === "/api/v1/deploy-status/sig") {
+        executionReads++;
+        return Response.json({ ProcessedWithSuccess: { deployResult: [{ ExprInt: { data: 7 } }], block: { blockHash } } });
+      }
+      throw new Error(`unhandled test request ${path}`);
+    };
+    ok("inclusion alone does not clear pending status", await node.deployStatus("sig") === "waiting");
+    caught = undefined;
+    try { await node.outcome("sig", { timeoutMs: 900 }); } catch (e) { caught = e; }
+    ok("inclusion does not return execution results before finality", caught instanceof StillUnknown && executionReads === 0);
+    row = { ...row, stage: "finalizedSuccess", finalized: true, settlementConfirmed: true };
+    const outcome = await node.outcome("sig", { timeoutMs: 900 });
+    ok("a finalized receipt reads the result from the same block", eq(outcome, [7]) && executionReads === 1);
+    let refused = false;
+    try { await new RNode("http://offline", "33".repeat(32)).deployStatus("sig"); }
+    catch (e) { refused = e instanceof StillUnknown; }
+    ok("a terminal result on another genesis cannot clear the original receipt", refused);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalNow;
+    globalThis.setTimeout = originalTimeout;
+  }
 }
 
 // The same write cannot be started twice while the first is still in flight (#63).
