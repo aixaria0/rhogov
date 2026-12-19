@@ -32,8 +32,8 @@ const estimate = JSON.stringify(["council-fixture.users=70", "council-fixture.bu
 const revealText = 'con|Option A|Preserve a "public point" and 10%';
 await alice.openIssue(weights, "council-fixture", "Weights", "estimate", ["council-fixture.users", "council-fixture.builders"], [a, b, c]);
 await alice.openIssue(args, "council-fixture", "Arguments", "args", [], [a, b, c]);
-await alice.sealedRound(weights, "start", [r, 12, 12]);
-await alice.sealedRound(args, "start", [r, 12, 12]);
+await alice.sealedRound(weights, "start", [r, 24, 24]);
+await alice.sealedRound(args, "start", [r, 24, 24]);
 await bob.sealedRound(weights, "commit", [sealedDigest(weights, r, b, n, estimate)]);
 await bob.sealedRound(args, "commit", [sealedDigest(args, r, b, n, revealText)]);
 await carol.sealedRound(args, "commit", [sealedDigest(args, r, c, n, "An unpublished point")]);
