@@ -1,6 +1,7 @@
 // Voter rolls follow group membership (#6): a member who joins before anyone votes is
 // added when the opener next looks at the vote; after the first ballot it takes a press.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("the roll follows the group until the first ballot", async ({ browser }) => {
@@ -24,6 +25,11 @@ test("the roll follows the group until the first ballot", async ({ browser }) =>
   await alice.getByRole("button", { name: "Open vote" }).click();
   await settle(alice);
   const issueHash = await alice.evaluate(() => location.hash);
+
+  // Leave the vote before Bob joins. The opener's periodic reads on the vote
+  // page can otherwise top up the roll before Help observes the missing member.
+  await open(alice, "#/");
+  await expect(alice.getByRole("heading", { name: "Hello, Alice" })).toBeVisible();
 
   // Bob joins after the vote opened, before anyone voted.
   const bob = await person(browser, "Bob");

@@ -13,7 +13,9 @@ import {
 import { inviteRows } from "../src/ui/invitations";
 import { inline as mdInline, parse as mdParse, safeHref } from "../src/markdown";
 import { filterPeople, looksLike, nameError, resolvePerson, suggestNames } from "../src/chain/people";
-import { revAddressOf } from "../src/chain/keys";
+import { revAddressOf, signDeployData, signLegacyDeployData } from "../src/chain/keys";
+import genesisDeploy from "./fixtures/rholo-genesis-deploy.json";
+import testnetRelease from "../src/chain/releases/testnet.json";
 import { decryptKeystore, encryptKeystore, ethAddressOf, keystoreFileName, looksLikeKeystore } from "../src/chain/keystore";
 import { decode, NotCarried, RNode, type Tick } from "../src/chain/node";
 import { chainFailure } from "../src/chain/errors";
@@ -34,6 +36,75 @@ const ok = (label: string, cond: boolean, got?: unknown) => {
   console.log(`${cond ? "  ok  " : "  FAIL"} ${label}${cond ? "" : `  got ${JSON.stringify(got)}`}`);
 };
 const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+// Produced by Rholo SignedDeployData::sign at 5a96fe48a with the public test scalar 1.
+{
+  const { data, deployer, genesisHash, signature } = genesisDeploy;
+  const key = "0".repeat(63) + "1";
+  ok("D-1 signing matches the Rust deploy vector",
+    eq(signDeployData(data, key, genesisHash), { deployer, signature }));
+  ok("D-1 signing changes with the genesis for the same shard",
+    signDeployData(data, key, "cd".repeat(32)).signature !== signature);
+
+  const savedFetch = globalThis.fetch;
+  const posts: Record<string, unknown>[] = [];
+  let observed: string | undefined = testnetRelease.genesisBlockHash;
+  let blockZero = testnetRelease.genesisBlockHash;
+  let build: string | undefined;
+  let signed = 0;
+  const beforeSend = () => { signed++; };
+  try {
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      switch (path) {
+        case "/api/status": return Response.json({
+          shardId: testnetRelease.shardId, networkId: testnetRelease.networkId, latestBlockNumber: 5,
+          version: { node: build },
+        });
+        case "/api/v1/shards": return Response.json({ primaryShard: testnetRelease.shardId,
+          shards: [{ shardId: testnetRelease.shardId, genesisHash: observed }] });
+        case "/api/blocks/1": return Response.json([]);
+        case "/api/blocks/0/0": return Response.json([{ blockNumber: 0, blockHash: blockZero }]);
+        case "/api/explore-deploy": return Response.json({ expr: [{ ExprInt: { data: 2_000_000 } }] });
+        case "/api/deploy":
+          posts.push(JSON.parse(String(init?.body)));
+          return Response.json("Success");
+        default: throw new Error(`unhandled test request ${path}`);
+      }
+    };
+    const node = new RNode(testnetRelease.endpoint);
+    await node.submit("Nil", key);
+    ok("testnet deploy signs the committed genesis",
+      posts.length === 1 && posts[0].signature === signDeployData(
+        posts[0].data as typeof data, key, testnetRelease.genesisBlockHash).signature);
+    observed = "01".repeat(32);
+    let rejected = false;
+    try { await node.submit("Nil", key, undefined, beforeSend); } catch (e) { rejected = /expected genesis/.test(String(e)); }
+    ok("testnet reset stops the write before signing and POST", rejected && signed === 0 && posts.length === 1);
+
+    observed = undefined;
+    await node.submit("Nil", key);
+    ok("a missing shard genesis field still uses D-1 signing with block zero",
+      posts.length === 2 && posts[1].signature === signDeployData(
+        posts[1].data as typeof data, key, blockZero).signature);
+
+    const local = new RNode("http://127.0.0.1:40403", blockZero);
+    build = "RChain Node 0.1.0 (bc80abbba42661f0252c04f931e6a4ac58bb6737)";
+    rejected = false;
+    try { await local.submit("Nil", key, undefined, beforeSend); } catch (e) { rejected = /predates genesis-bound/.test(String(e)); }
+    ok("the bundled legacy localnet build refuses before signing and POST", rejected && signed === 0 && posts.length === 2);
+
+    build = "rholo node 0.1.0 (a5259969a7c5673ccdfc5dad97981d0a3607fcf0)";
+    blockZero = "edd277849ea96848f983d854fa8eb92d942fda2e6b9d4937d4827da423a9f8d9";
+    await new RNode("https://playground.rhobot.net").submit("Nil", key);
+    ok("the pinned legacy Playground still uses legacy signing",
+      posts.length === 3 && posts[2].signature === signLegacyDeployData(posts[2].data as typeof data, key).signature);
+    rejected = false;
+    try { await local.submit("Nil", key, undefined, beforeSend); } catch (e) { rejected = /predates genesis-bound/.test(String(e)); }
+    ok("the same build at a different endpoint cannot use legacy signing", rejected && signed === 0 && posts.length === 3);
+  } finally { globalThis.fetch = savedFetch; }
+}
+
 
 // A failed read has three different meanings, and the card must not turn a
 // temporary refusal into a lost community (rhogov#122). The first case is the

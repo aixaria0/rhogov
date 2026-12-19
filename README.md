@@ -30,7 +30,9 @@ network peer is the **rnode HTTP API** you point it at, which answers CORS with 
 no backend, no relay, no database and no account:
 
 - your **key** is generated in, and never leaves, the browser; it signs deploys locally
-  (secp256k1 over blake2b256 of `DeployDataProto`, as rnode verifies). You can save it as
+  (secp256k1 over Rholo's genesis-bound deploy preimage). Before a signed write the
+  browser compares the selected shard's genesis with the accepted chain. Testnet has a
+  committed release pin. You can save the key as
   a password-protected keystore file (Web3 Secret Storage v3, which geth and MetaMask
   read) and bring it back from one;
 - what the browser remembers is kept **per chain** (node URL + genesis block hash). The
@@ -197,33 +199,41 @@ npm run build        # dist/index.html, the whole app in one file
 ```
 
 You need an rnode with its HTTP API reachable from the browser: `--api-host`, port 40403.
-Built and tested against **rholo `dev` @ `bc80abb`**. An older build (for example
-quantum-os's bundled `bin/rnode`) answers registry lookups in the pre-C18 `(uri, value)`
-shape and doesn't match map patterns with a remainder, so the contracts report "no facet".
+For a disposable local chain with funded throwaway keys, clone Quantum OS beside
+this repo and use the exact checkout pinned in the nightly `localnet` job:
 
-For a local chain with funded throwaway keys, use quantum-os
-`scripts/localnet/run-node.sh --fresh` with `RNODE=` pointing at a current rholo build.
-Its keys (`alice`, `bob`, `carol`, `dave` in `pk.txt`) are funded at genesis and **worthless
-anywhere else**.
+```bash
+git -C ../quantum-os fetch origin 86277d2f2923c6e6dd67c7b0255a7f02e6e0db29
+git -C ../quantum-os switch --detach FETCH_HEAD
+fixture_dir=$(mktemp -d)
+QOS_RNODE_DATA="$fixture_dir/data" bash ../quantum-os/scripts/localnet/run-node.sh --rhogov --fresh
+```
+
+This mode builds the pinned Rholo source that includes the genesis-bound HTTP
+fix from Rholo #727, checks the embedded revision and logs the binary SHA-256.
+See Quantum OS's `scripts/localnet/README.md` for build dependencies. Give the
+fixture at least four logical CPUs so Rholo can serve exploratory reads. The funded
+`alice`, `bob`, `carol` and `dave` keys are for testing only.
 
 ## Tests
 
 ```sh
 npm test                              # rgov-core selftest (135 checks) + unit tests
-npm run test:chain                    # the Gov API against a live node (25 checks)
+npm run test:chain                    # the Gov API against a live node (32 checks)
 npm run build && npm run test:e2e     # the built file:// app in Chromium, 2–3 people at once
 RHOGOV_NODE=https://playground.rhobot.net npm run test:e2e -- newcomer   # fresh key + faucet
 ```
 
-`test:chain` and `test:e2e` need a node at `RHOGOV_NODE`
-(default `http://127.0.0.1:40403`) with the localnet keys funded; the playground funds
-them too (`tests/chain-check.ts --node https://playground.rhobot.net`). Behind an
+Both suites default to `http://127.0.0.1:40403` and need the funded localnet keys.
+To select a different node, set `RHOGOV_NODE` for `test:e2e` or pass
+`npm run test:chain -- --node <url>`. To serve the built app over local HTTP for
+browser testing, set `RHOGOV_APP_URL` to the URL of the served `dist/index.html`. Behind an
 intercepting proxy, set `RHOGOV_PROXY=1` for the browser tests and
 `NODE_USE_ENV_PROXY=1` for the Node ones.
 
 GitHub Actions runs the browser tests every night (`.github/workflows/e2e.yml`), once
-against a fresh local node built from quantum-os's `bin/rnode` and once against the
-playground. Red on the playground with the local run green means the playground
+against the pinned Quantum OS fixture above and once against the Playground. A failure
+on the Playground with the local run green means the playground
 changed, not rhogov. **Run workflow** on the e2e workflow starts it by hand.
 
 ## Layout

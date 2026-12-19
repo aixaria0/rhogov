@@ -91,13 +91,14 @@ test("a refused signed deploy is not resubmitted by the Explore retry", async t 
   t.mock.method(globalThis, "fetch", async (input: string) => {
     switch (new URL(input).pathname) {
       case "/api/status": return reply({ shardId: "/test", minPhloPrice: 1, latestBlockNumber: 1 });
+      case "/api/v1/shards": return reply({ primaryShard: "/test", shards: [{ shardId: "/test", genesisHash: tip }] });
       case "/api/blocks/1": return reply([{ blockHash: tip }]);
       case "/api/explore-deploy-by-block-hash": return reply({ expr: [{ ExprInt: { data: 100000000 } }] });
       case "/api/deploy": deploys++; return reply(capacity, 429);
       default: throw new Error("unexpected endpoint");
     }
   });
-  await assert.rejects(new RNode("https://writes.test").submit(term, "1".padStart(64, "0")), /HTTP in-flight capacity exhausted/);
+  await assert.rejects(new RNode("https://writes.test", tip).submit(term, "1".padStart(64, "0")), /HTTP in-flight capacity exhausted/);
   assert.equal(deploys, 1);
 });
 
