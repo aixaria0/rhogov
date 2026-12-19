@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Gov } from "../src/chain/gov";
 import { chamberBallots } from "../src/chain/council";
 import { revAddressOf } from "../src/chain/keys";
+import { RNode } from "../src/chain/node";
 import { sealedDigest } from "../src/chain/sealed-council";
 
 const node = "http://127.0.0.1:40403";
@@ -16,8 +17,10 @@ const fixture = (name: string) => {
 };
 const aliceKey = fixture("alice"), bobKey = fixture("bob"), carolKey = fixture("carol");
 const a = revAddressOf(aliceKey), b = revAddressOf(bobKey), c = revAddressOf(carolKey);
-const refs = await Gov.install(node, aliceKey);
-const community = { name: "Sealed Council fixtures", node, ...refs };
+const genesis = await new RNode(node).genesis();
+assert.ok(genesis, "The disposable node did not report a genesis block");
+const refs = await Gov.install(node, aliceKey, undefined, { genesis });
+const community = { name: "Sealed Council fixtures", node, chain: genesis, ...refs };
 const alice = new Gov(community, () => aliceKey);
 const bob = new Gov(community, () => bobKey);
 const carol = new Gov(community, () => carolKey);
