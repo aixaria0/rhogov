@@ -10,25 +10,33 @@ on:
 jobs:
   native:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: rhovision-org/quantum-os
+          ref: 86277d2f2923c6e6dd67c7b0255a7f02e6e0db29
           path: quantum-os
-          sparse-checkout: |
-            bin
-            scripts/localnet
+          sparse-checkout: scripts/localnet
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Install Rholo build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - name: Build pinned Rholo
+        run: bash quantum-os/scripts/localnet/build-rhogov-node.sh
       - name: Start disposable node
+        env: { QOS_RNODE_DATA: "${{ runner.temp }}/rhogov-localnet" }
         run: |
-          (bash quantum-os/scripts/localnet/run-node.sh --fresh > rnode.log 2>&1 &)
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:40403/status && exit 0; sleep 2; done
+          (bash quantum-os/scripts/localnet/run-node.sh --rhogov --fresh > rnode.log 2>&1 &)
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:40403/api/blocks/0/0 | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'; then exit 0; fi
+            sleep 2
+          done
           cat rnode.log; exit 1
       - run: node --import tsx tests/council-sealed-chain.ts
       - if: failure()
