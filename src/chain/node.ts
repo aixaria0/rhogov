@@ -200,13 +200,15 @@ export class RNode {
     const status = await this.status().catch(() => null);
     const height = status?.latestBlockNumber;
     if (typeof height === "number" && Number.isSafeInteger(height) && height >= 0) {
-      const from = Math.max(0, height - 64);
-      const blocks = await this.request(`/api/blocks/${from}/${height}`) as { blockHash?: string; blockNumber?: number }[];
-      if (Array.isArray(blocks)) {
-        const ordered = [...blocks].sort((a, b) => (b.blockNumber ?? -1) - (a.blockNumber ?? -1));
-        for (const block of ordered) {
-          const hash = block?.blockHash;
-          if (typeof hash === "string" && /^[0-9a-f]{64}$/i.test(hash) && await finalized(hash)) return hash;
+      for (let end = height, tries = 0; end >= 0 && tries < 4; tries++, end -= 50) {
+        const from = Math.max(0, end - 49);
+        const blocks = await this.request(`/api/blocks/${from}/${end}`) as { blockHash?: string; blockNumber?: number }[];
+        if (Array.isArray(blocks)) {
+          const ordered = [...blocks].sort((a, b) => (b.blockNumber ?? -1) - (a.blockNumber ?? -1));
+          for (const block of ordered) {
+            const hash = block?.blockHash;
+            if (typeof hash === "string" && /^[0-9a-f]{64}$/i.test(hash) && await finalized(hash)) return hash;
+          }
         }
       }
     }
