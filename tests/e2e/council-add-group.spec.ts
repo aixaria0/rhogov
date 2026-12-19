@@ -1,6 +1,7 @@
 // Adding a stakeholder group to a council that already exists: the facilitator
 // adds it, people join it, and estimates made before it existed don't count it as 0.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("the facilitator adds a stakeholder group to a running council", async ({ browser }) => {
