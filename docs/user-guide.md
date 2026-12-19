@@ -77,18 +77,15 @@ A **community** is everyone who uses the same set of governance contracts on the
 same network. A community can hold any number of groups and councils.
 
 **Starting one.** Give it a name and press **Start community**. rhogov installs
-three small contracts with your key (Inbox, Group and Issue), in one deploy
-that needs a block and about 0.02 REV for its fee. A slow or stalled network can
-take longer. Installing them gives you no special power: you're an ordinary member
-like everyone else.
+Inbox and Group first, then Issue in a separate deploy. Each step has its own
+signature and fee. The community is added only after both steps confirm.
+Installing the contracts gives you no special power: you are an ordinary member.
 
-**An install that has not confirmed.** rhogov remembers the submitted install
-signature and community name in this browser, for the network and your address.
-Even after closing the tab, return with the same key and network, choose
-**Start a new community**, and use **Look for “name”**. It checks whether that
-earlier deploy was carried; it does not submit another install or charge another
-install fee. When the install is confirmed, rhogov adds the community and opens
-its groups. If its outcome is still unknown, it stays remembered.
+**An interrupted install.** The browser saves each signature before sending it.
+On the same browser, network and key, choose **Start a new community** and use
+**Continue “name”**. A pending signature is looked up, not sent again. If the
+first step is complete, only the unfinished Issue step remains. An unknown
+outcome stays pending; a confirmed, rolled-back step can be attempted again.
 
 **Forget it and start fresh** discards that local reminder; it does not cancel
 the earlier deploy. If you install again and both deploys land, you pay for both.
