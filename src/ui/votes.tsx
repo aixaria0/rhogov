@@ -6,6 +6,9 @@ import { DelegateModal, learnFrom } from "./groups";
 import { aboutIssueId, isCouncilId } from "../chain/council";
 import { Addr, Info, Loading, Modal, PLAIN, act, go, nameOf, useAsync } from "./kit";
 import { Markdown } from "./markdown";
+import { WikiImport, WikiIssuePanel } from "./fedwiki";
+import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, type ImportedWiki } from "../fedwiki-io";
+import type { WikiIssueDocument } from "../fedwiki";
 
 /** Long enough for a page of context; every character is stored on chain and costs phlo. */
 const ABOUT_MAX = 5000;
@@ -47,17 +50,21 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
   const [about, setAbout] = useState("");
   const [opts, setOpts] = useState<string[]>(["", ""]);
   const [mode, setMode] = useState<"approval" | "ranked">("approval");
+  const [wiki, setWiki] = useState<ImportedWiki | null>(null);
+  const [wikiBusy, setWikiBusy] = useState(false);
   const clean = [...new Set(opts.map((o) => o.trim()).filter(Boolean))];
-  const ok = title.trim() && clean.length >= 2 && about.length <= ABOUT_MAX;
+  const ok = !wikiBusy && title.trim() && clean.length >= 2 && about.length <= ABOUT_MAX;
   const create = async () => {
     const iid = makeId(title);
     onClose();
     const roll = g.members.map((m) => m.addr);
     // The description rides in the same deploy, as the title of `<iid>.about` (README, "stored as").
-    const r = await act(`Opening “${title.trim()}”`, (t) => about.trim()
+    if (wiki) saveWikiSnapshot(wiki);
+    const r = await act(`Opening “${title.trim()}”`, (t) => about.trim() || wiki
       ? G.batch("issue", [
         ["open", [q(iid), q(g.id), q(title.trim()), q(mode), qList(clean), qSet(roll)]],
-        ["open", [q(aboutIssueId(iid)), q(g.id), q(about.trim()), q("about"), "[]", qSet([])]],
+        ...(about.trim() ? [["open", [q(aboutIssueId(iid)), q(g.id), q(about.trim()), q("about"), "[]", qSet([])]] as [string, string[]]] : []),
+        ...(wiki ? [wikiOpenCall(iid, g.id, wiki.document)] : []),
       ], t)
       : G.openIssue(iid, g.id, title.trim(), mode, clean, roll, t), {
       risk: "consequential", key: `openIssue:${iid}`, done: "The vote is open.",
@@ -75,6 +82,7 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
           {about.length > ABOUT_MAX && <span class="badge warn">{about.length - ABOUT_MAX} characters over the {ABOUT_MAX} limit.</span>}
           {about.trim() && <details class="small"><summary>Preview</summary><Markdown text={about} /></details>}
         </label>
+        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc && doc.page.title.length <= 200) setTitle(old => old.trim() ? old : doc.page.title); }} />
         <div class="field"><b>Options</b>
           {opts.map((o, k) => (
             <div class="row">
@@ -101,16 +109,16 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
 export function IssueScreen({ gid, iid }: { gid: string; iid: string }) {
   const G = gov.value!;
   const a = useAsync(async () => {
-    const [i, g, out, about] = await Promise.all([G.issue(iid), G.group(gid), G.outcome(gid, iid), G.issue(aboutIssueId(iid)).catch(() => null)]);
+    const [i, g, out, about, wiki] = await Promise.all([G.issue(iid), G.group(gid), G.outcome(gid, iid), G.issue(aboutIssueId(iid)).catch(() => null), G.issue(wikiIssueId(iid)).catch(() => null)]);
     if (g) learnFrom([g], { community: G.c, addr: myAddr.value ?? "" });
     // Only the opener's description counts: anyone could open an issue under that id.
-    return { i, g, out, about: about && i && about.by === i.by ? about.title : "" };
+    return { i, g, out, about: about && i && about.by === i.by ? about.title : "", wiki: i ? readWikiAttachment(i, wiki) : null };
   }, [G.c.issue, gid, iid]);
   return (
     <Loading a={a}>{() => {
-      const { i, g, out, about } = a.data!;
+      const { i, g, out, about, wiki } = a.data!;
       if (!i || !g) return <div class="empty">This vote doesn't exist. <a href="#/groups">Back to groups</a></div>;
-      return <IssueView i={i} g={g} out={out} about={about} />;
+      return <IssueView i={i} g={g} out={out} about={about} wiki={wiki} />;
     }}</Loading>
   );
 }
@@ -118,7 +126,7 @@ export function IssueScreen({ gid, iid }: { gid: string; iid: string }) {
 /** Roll top-ups this tab has already sent, by issue and newcomers, so a failed one isn't retried on every refresh. */
 const toppedUp = new Set<string>();
 
-function IssueView({ i, g, out, about }: { i: Issue; g: Group; out: Outcome; about: string }) {
+function IssueView({ i, g, out, about, wiki }: { i: Issue; g: Group; out: Outcome; about: string; wiki: WikiIssueDocument | null }) {
   const G = gov.value!;
   const me = myAddr.value;
   const onRoll = !!me && (i.voters.includes(me) || i.guests.includes(me));
@@ -183,6 +191,7 @@ function IssueView({ i, g, out, about }: { i: Issue; g: Group; out: Outcome; abo
         <span>· {Object.keys(i.ballots).length} of {i.voters.length} voted</span>
       </div>
       {about && <div class="card soft" style={{ marginBottom: "1rem" }}><Markdown text={about} /></div>}
+      <WikiIssuePanel key={G.c.issue + ":" + i.id + ":" + (wiki?.contentHash ?? "")} issue={i} background={about} document={wiki} />
       {lateRoll.length > 0 && (
         <div class="callout warn small" style={{ marginBottom: "1rem" }}>
           Who may vote was changed {lateRoll.length === 1 ? "once" : `${lateRoll.length} times`} after voting began

@@ -17,6 +17,9 @@ import { ApproveModal, DeclineInvitation, DelegateModal, learnFrom, useV4 } from
 import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, usePeopleFilter } from "./kit";
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
+import { WikiImport, WikiIssuePanel } from "./fedwiki";
+import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, type ImportedWiki } from "../fedwiki-io";
+import type { WikiIssueDocument } from "../fedwiki";
 import { SealedCouncilControls } from "./sealed-council";
 import { CouncilCommitments } from "./council-commitments";
 
@@ -650,17 +653,21 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
   const [title, setTitle] = useState("");
   const [context, setContext] = useState("");
   const [opts, setOpts] = useState<string[]>(["", ""]);
+  const [wiki, setWiki] = useState<ImportedWiki | null>(null);
+  const [wikiBusy, setWikiBusy] = useState(false);
   const clean = [...new Set(opts.map((o) => o.trim()).filter(Boolean))];
-  const ok = title.trim() && clean.length >= 2;
+  const ok = !wikiBusy && title.trim() && clean.length >= 2;
   const create = async () => {
     const iid = makeId(title);
     onClose();
     const roll = d.participants;
-    // One deploy, two issues: the decision itself and its deliberation board.
+    if (wiki) saveWikiSnapshot(wiki);
+    // The decision and deliberation board, plus an optional compact wiki reference.
     const r = await act(`Preparing “${title.trim()}”`, (t) => G.batch("issue", [
       ["open", [q(iid), q(d.group.id), q(title.trim()), q("approval"), qList(clean), qSet(roll)]],
       ["open", [q(argsIssueId(iid)), q(d.group.id), q(context.trim() || title.trim()), q("args"), "[]", qSet(roll)]],
       ["propose", [q(iid), `{"phase": "deliberate"}`]],
+      ...(wiki ? [wikiOpenCall(iid, d.group.id, wiki.document)] : []),
     ], t), { risk: "consequential", key: `prepare:${iid}`, done: "Deliberation is open." });
     if (r) go(cHref(d.group.id, "d", iid));
   };
@@ -674,6 +681,7 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
           <span class="hint">What's the problem, what does success look like, what do people need to know?</span>
           <textarea rows={4} value={context} onInput={(e) => setContext((e.target as HTMLTextAreaElement).value)} />
         </label>
+        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc && doc.page.title.length <= 200) setTitle(old => old.trim() ? old : doc.page.title); }} />
         <div class="field"><b>Options</b>
           {opts.map((o, k) => (
             <div class="row">
@@ -694,14 +702,14 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
 function DecisionScreen({ d, iid }: { d: CouncilData; iid: string }) {
   const G = gov.value!;
   const a = useAsync(async () => {
-    const [i, args] = await Promise.all([G.issue(iid), G.issue(argsIssueId(iid))]);
+    const [i, args, side] = await Promise.all([G.issue(iid), G.issue(argsIssueId(iid)), G.issue(wikiIssueId(iid)).catch(() => null)]);
     if (!i) return null;
     const results: ChamberResult[] = await Promise.all(d.chambers.map(async (ch) => {
       const b = chamberBallots(ch, i.ballots);
       const outcome = Object.keys(b).length ? await G.chamberOutcome(ch.id, iid, b).catch(() => null) : null;
       return { chamber: ch, outcome, share: approvalShare(i.options, outcome), ballots: Object.keys(b).length, members: ch.members.length, votes: approvals(i.options, b) };
     }));
-    return { i, args, results };
+    return { i, args, results, wiki: readWikiAttachment(i, side) };
   }, [G.c.issue, iid, d.group.id]);
   return (
     <Loading a={a}>{() => {
@@ -711,7 +719,7 @@ function DecisionScreen({ d, iid }: { d: CouncilData; iid: string }) {
   );
 }
 
-function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Issue | null; results: ChamberResult[] }) {
+function Decision({ d, i, args, results, wiki }: { d: CouncilData; i: Issue; args: Issue | null; results: ChamberResult[]; wiki: WikiIssueDocument | null }) {
   const G = gov.value!;
   const me = myAddr.value;
   const rec = recordOf(i);
@@ -756,6 +764,7 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
       )}
 
       {args?.title && args.title !== i.title && <div class="card soft section"><b>Background</b><Markdown text={args.title} /></div>}
+      <WikiIssuePanel key={G.c.issue + ":" + i.id + ":" + (wiki?.contentHash ?? "")} issue={i} background={args?.title ?? ""} document={wiki} />
 
       {closed && <RecordView i={i} rec={rec} args={args} canCommit={!!me && d.participants.includes(me)} />}
 

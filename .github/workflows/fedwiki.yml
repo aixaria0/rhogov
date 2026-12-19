@@ -1,0 +1,62 @@
+name: fedwiki
+on:
+  pull_request:
+    paths:
+      - 'src/fedwiki*.ts'
+      - 'src/ui/fedwiki.tsx'
+      - 'src/ui/votes.tsx'
+      - 'src/ui/council.tsx'
+      - 'src/chain/**'
+      - 'tests/fedwiki*.test.ts'
+      - 'tests/e2e/fedwiki.spec.ts'
+      - 'package*.json'
+      - '.github/workflows/fedwiki.yml'
+jobs:
+  localnet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: rhovision-org/quantum-os
+          ref: 86277d2f2923c6e6dd67c7b0255a7f02e6e0db29
+          path: quantum-os
+          sparse-checkout: scripts/localnet
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Enforce document utility coverage
+        run: node --import tsx --test --experimental-test-coverage --test-coverage-include=src/fedwiki.ts --test-coverage-include=src/fedwiki-io.ts --test-coverage-lines=85 --test-coverage-branches=85 --test-coverage-functions=85 tests/fedwiki.test.ts tests/fedwiki-io.test.ts
+      - run: npx playwright install --with-deps chromium
+      - uses: actions/cache@v4
+        id: rnode-cache
+        with:
+          path: ~/.cache/quantum-os/rhogov-rnode
+          key: rhogov-rnode-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('quantum-os/scripts/localnet/build-rhogov-node.sh') }}
+      - name: Install Rholo build dependencies
+        if: steps.rnode-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - name: Build or verify pinned Rholo
+        run: bash quantum-os/scripts/localnet/build-rhogov-node.sh
+      - name: Start a disposable local node
+        env: { QOS_RNODE_DATA: "${{ runner.temp }}/rhogov-fedwiki-localnet" }
+        run: |
+          bash quantum-os/scripts/localnet/run-node.sh --rhogov --fresh > rnode.log 2>&1 &
+          node_pid=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:40403/api/blocks/0/0 | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'; then
+              head -n 2 rnode.log
+              exit 0
+            fi
+            kill -0 "$node_pid" || break
+            sleep 2
+          done
+          cat rnode.log; exit 1
+      - run: npm run build
+      - run: npm run test:e2e -- fedwiki.spec.ts
+        env: { RHOGOV_NODE: "http://127.0.0.1:40403" }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: fedwiki-localnet, path: "test-results\nrnode.log", retention-days: 14 }
