@@ -204,7 +204,7 @@ await assert.rejects(bob.startCouncilConsent(objectionIssue, 0, 60), /consent ne
 const board = objectionIssue + ".args";
 await alice.openIssue(board, "council-fixture", "Arguments", "args", [], [a,b,c]);
 await bob.addOption(board, "Early argument");
-await alice.startCouncilConsent(objectionIssue, 0, 30, undefined, true);
+await alice.startCouncilConsent(objectionIssue, 0, 60, undefined, true);
 await assert.rejects(bob.addOption(board, "Late argument"), /arguments are frozen by consent/i);
 const frozenBoard = await alice.issue(board);
 assert.equal(frozenBoard?.status, "locked");
