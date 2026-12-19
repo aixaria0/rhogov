@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { consentStatus, readConsentPolicy } from "../src/chain/council-consent";
-import { toIssue } from "../src/chain/gov";
+import { consentStatus, readConsentPolicy, readCombinedConsentPolicy, argumentTiming } from "../src/chain/council-consent";
+import { Gov, toIssue } from "../src/chain/gov";
 import { channelText, installCouncilIssueProgram } from "../src/chain/rgov-core.js";
 test("closed consent preserves reasons, abstention and silence independently of commitment", () => {
   const reason = 'Risk: 10% "rollback"';
@@ -52,4 +52,48 @@ test("versioned policy and effective electorate survive decoding; unknown is not
   assert.equal(readConsentPolicy({...policy,extra:true}),null);
   assert.equal(readConsentPolicy({...policy,reobject:"true"}),null);
   assert.equal(readConsentPolicy({...policy,rollPolicy:"unknown"}),null);
+});
+
+test("snapshot metadata and native index timing survive client projection", () => {
+  const base = { proposal:"A",until:20,roll:{a:true},history:[],responses:{},standing:{},closed:false,outcome:"pending" };
+  const argsAt = { boardId:"decision.args",status:"recorded",count:1,hash:"ab".repeat(32),opener:"a",codec:"rhogov-args-at/1" };
+  const r=toIssue("decision",{consent:{...base,freezeArgs:false,argsAt}})!.consent!;
+  assert.equal(r.freezeArgs,false);
+  assert.deepEqual(r.argsAt,argsAt);
+  assert.equal(argumentTiming(r,"decision.args",0),"opening");
+  assert.equal(argumentTiming(r,"decision.args",1),"later");
+  assert.equal(argumentTiming(r,"other.args",1),"unknown");
+  const legacy=toIssue("decision",{consent:base})!.consent!;
+  assert.equal(legacy.freezeArgs,undefined);
+  assert.equal(argumentTiming(legacy,"decision.args",1),"unknown");
+  const invalid=toIssue("decision",{consent:{...base,argsAt:{...argsAt,hash:"broken"}}})!.consent!;
+  assert.equal(invalid.argsAt,undefined);
+});
+
+test("combined policy projection rejects unknown fields and mismatched lock flag", () => {
+  const policy = {version:"consent-policy/1",rollPolicy:"open",reobject:true,freezeArgs:true};
+  const base = {proposal:"A",until:20,roll:{a:true},history:[],responses:{},standing:{},closed:false,outcome:"pending"};
+  assert.deepEqual(readCombinedConsentPolicy(policy),policy);
+  assert.equal(readCombinedConsentPolicy({...policy,extra:true}),null);
+  assert.equal(readCombinedConsentPolicy({...policy,freezeArgs:"true"}),null);
+  assert.deepEqual(toIssue("d",{consent:{...base,policy,freezeArgs:true}})!.consent!.policy,policy);
+  assert.equal(toIssue("d",{consent:{...base,policy,freezeArgs:false}})!.consent!.policy,null);
+  assert.equal(toIssue("d",{consent:{...base,policy}})!.consent!.policy,null);
+});
+
+test("single-write budget is capability scoped, selected before signing, without retry", async () => {
+  for (const [cap, expected] of [["consentCombinedPolicySupported",3_000_000],["consentPolicySupported",2_000_000],["consentArgsPolicySupported",2_000_000],["legacy",1_000_000]] as const) {
+    const g = new Gov({name:"fixture",node:"http://127.0.0.1:40403",issue:"rho:id:issue",group:"rho:id:group",inbox:"rho:id:inbox"},()=>"fixture-key");
+    const budgets: number[] = [];
+    g.node.explore = async term => [cap !== "legacy" && term.includes('"' + cap + '"')];
+    g.node.deploy = async (_term,_key,opts={}) => { budgets.push(opts.phloLimit ?? 1_000_000); return []; };
+    await g.addOption("decision","Argument");
+    await g.createGroup("group","Group","open");
+    await g.finishCouncilConsent("decision");
+    assert.deepEqual(budgets,[expected,1_000_000,cap === "legacy" ? 2_000_000 : expected]);
+    g.node.deploy = async (_term,_key,opts={}) => { budgets.push(opts.phloLimit ?? 1_000_000); throw new Error("resource exhausted"); };
+    await assert.rejects(g.addOption("decision","Another argument"),/resource exhausted/);
+    assert.equal(budgets.length,4);
+    assert.equal(budgets[3],expected);
+  }
 });

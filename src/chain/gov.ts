@@ -12,7 +12,7 @@
 // "fromDeployerId"), so a write can only ever touch the caller's own row.
 
 import * as core from "./rgov-core.js";
-import { readConsentPolicy, type CouncilConsent, type ConsentResponseKind, type ConsentEntry, type ConsentPolicy, type ConsentAdmission } from "./council-consent";
+import { readConsentPolicy, readCombinedConsentPolicy, type CouncilConsent, type ConsentResponseKind, type ConsentEntry, type ConsentPolicy, type ConsentAdmission, type CombinedConsentPolicy, type ArgumentsSnapshot } from "./council-consent";
 import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
@@ -146,6 +146,8 @@ export interface Issue {
   status: "open" | "locked" | "closed";
   mode: "approval" | "ranked";
   options: string[];
+  /** Native public options, before client-projected sealed reveals. */
+  publicOptions?: string[];
   voters: string[];
   guests: string[];
   ballots: Record<string, string[]>;
@@ -203,6 +205,8 @@ function humanError(parts: string[]): string {
     "not the opener": "Only the person who opened this issue can do that.",
     "last admin": "You're this group's only admin, and others are still in it. Make someone else an admin first (Members & trust), then try again.",
     "not on the roll": "This vote isn't open to you. Ask whoever opened it to add you.",
+    "arguments frozen by consent": "Arguments are frozen by consent.",
+    "invalid or busy arguments board": "Check the arguments board owner, group and status, and finish any active sealed round first.",
     "consent round frozen": "This decision is frozen for consent.",
     "sealed round active": "This decision is frozen during the sealed round.",
     "not open": "Voting on this issue is closed.",
@@ -249,6 +253,7 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
   const ballots: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(asMap(i.ballots))) ballots[k] = asList(v as RhoValue).map(String);
   const options = asList(i.options).map(String);
+  const publicOptions = [...options];
   const r = asMap(i.sealed);
   const sealed: SealedRound | undefined = typeof r.nonce === "string" && typeof r.commitUntil === "number" && typeof r.revealUntil === "number"
     ? { nonce: r.nonce, commitUntil: r.commitUntil, revealUntil: r.revealUntil,
@@ -285,10 +290,25 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
         Number.isSafeInteger(height) && height >= 0 && Number.isSafeInteger(seq) && seq > 0)
       rollHistory.push({ author, kind, member, height, seq });
   }
+  const at = asMap(c.argsAt);
+  let argsAt: ArgumentsSnapshot | undefined;
+  if (typeof at.boardId === "string") {
+    if (at.status === "recorded" && Number.isSafeInteger(at.count) && at.count >= 0 &&
+        typeof at.hash === "string" && /^[a-f0-9]{64}$/.test(at.hash) &&
+        typeof at.opener === "string" && at.codec === "rhogov-args-at/1") {
+      argsAt = { boardId: at.boardId, status: "recorded", count: at.count, hash: at.hash, opener: at.opener, codec: at.codec };
+    } else if (at.status === "absent" || at.status === "unpaired" || at.status === "invalid-options") {
+      argsAt = { boardId: at.boardId, status: at.status };
+    }
+  }
+  const combined = readCombinedConsentPolicy(c.policy);
+  const policy = combined ? (c.freezeArgs === combined.freezeArgs ? combined : null) : readConsentPolicy(c.policy);
   const consent: CouncilConsent | undefined = typeof c.proposal === "string" && Number.isSafeInteger(c.until)
     && (c.outcome === "pending" || c.outcome === "safe-enough-to-try" || c.outcome === "objection-outstanding")
     ? { proposal: c.proposal, until: c.until, roll: keys(c.roll), history, responses, standing, closed: c.closed === true, outcome: c.outcome,
-        ...(Object.hasOwn(c,"policy") ? { policy: readConsentPolicy(c.policy) } : {}),
+        ...(Object.hasOwn(c,"policy") ? { policy } : {}),
+        ...(typeof c.freezeArgs === "boolean" ? { freezeArgs: c.freezeArgs } : {}),
+        ...(argsAt ? { argsAt } : {}),
         ...(Object.hasOwn(c,"openingRoll") ? { openingRoll: keys(c.openingRoll) } : {}),
         ...(Object.hasOwn(c,"rollHistory") ? { rollHistory } : {}),
         ...(Number.isSafeInteger(c.responded) && c.responded >= 0 ? { responded:c.responded } : {}),
@@ -308,7 +328,7 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     by: String(i.by ?? ""),
     status: i.status === "closed" ? "closed" : i.status === "locked" ? "locked" : "open",
     mode: i.mode === "ranked" ? "ranked" : "approval",
-    options,
+    options, publicOptions,
     voters: keys(i.voters),
     guests: keys(i.guests),
     ballots,
@@ -460,10 +480,16 @@ export class Gov {
     if (!key) throw new GovError("Set up your identity first (Account).");
     const term = forDeploy(core.writeProgram(uri, "self", verb, args));
     await gate(term, onTick);
-    // Select the resource budget before signing. The policy-capable Issue/5
-    // shares a growing state cell across all ordinary single-issue writes.
-    const extended = uri === this.c.issue && await this.supportsConsentPolicy();
-    return check(await this.node.deploy(term, key, extended ? { onTick, phloLimit: 2_000_000 } : { onTick }));
+    // Combined Issue/5 shares a growing state cell across all single writes.
+    // Native CI reproduced exhaustion at 2M and completed the same fixture
+    // at 3M. Select by capability BEFORE signing, never by automatic retry.
+    // This is a candidate budget, not a worst-case resource guarantee.
+    let phloLimit: number | undefined;
+    if (uri === this.c.issue) {
+      if (await this.supportsConsentCombinedPolicy()) phloLimit = 3_000_000;
+      else if (verb === "consent" || await this.supportsConsentPolicy() || await this.supportsConsentArgsPolicy()) phloLimit = 2_000_000;
+    }
+    return check(await this.node.deploy(term, key, phloLimit === undefined ? { onTick } : { onTick, phloLimit }));
   }
 
   /** The exact rholang a write would sign — shown to the user before signing. */
@@ -650,10 +676,34 @@ export class Gov {
     return this.write(this.c.issue, "consent", [q(iid), q("enroll"), JSON.stringify([addr])], t);
   }
 
-  startCouncilConsent(iid: string, index: number, blocks: number, t?: (s: string) => void) {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= 64 || !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100)
-      throw new GovError("Choose a proposal and a window from 1 to 100 blocks.");
-    return this.write(this.c.issue, "consent", [q(iid), q("start"), `[${index}, ${blocks}]`], t);
+  private consentArgsFeature?: Promise<boolean>;
+  supportsConsentArgsPolicy(): Promise<boolean> {
+    return (this.consentArgsFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentArgsPolicySupported"))
+      .then(v => v[0] === true).catch(e => { this.consentArgsFeature = undefined; throw e; }));
+  }
+
+  private consentCombinedFeature?: Promise<boolean>;
+  supportsConsentCombinedPolicy(): Promise<boolean> {
+    return (this.consentCombinedFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentCombinedPolicySupported"))
+      .then(v => v[0] === true).catch(e => { this.consentCombinedFeature = undefined; throw e; }));
+  }
+
+  async startCouncilConsentCombined(iid: string, index: number, blocks: number, policy: CombinedConsentPolicy, t?: (s: string) => void) {
+    const p = readCombinedConsentPolicy(policy);
+    if (!p || !Number.isSafeInteger(index) || index < 0 || index >= 64 ||
+        !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100)
+      throw new GovError("Choose a valid combined consent policy, proposal and window.");
+    if (!await this.supportsConsentCombinedPolicy())
+      throw new GovError("This contract cannot record the combined consent policy. No consent was submitted.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), JSON.stringify([index, blocks, p])], t);
+  }
+
+  async startCouncilConsent(iid: string, index: number, blocks: number, t?: (s: string) => void, freezeArgs = false) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 64 || !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100 || typeof freezeArgs !== "boolean")
+      throw new GovError("Choose a proposal, arguments policy and a window from 1 to 100 blocks.");
+    if (!await this.supportsConsentArgsPolicy())
+      throw new GovError("This contract cannot record the arguments policy. No consent was submitted.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), `[${index}, ${blocks}, {"freezeArgs": ${freezeArgs}}]`], t);
   }
 
   respondCouncilConsent(iid: string, op: ConsentResponseKind, reason: string, t?: (s: string) => void) {

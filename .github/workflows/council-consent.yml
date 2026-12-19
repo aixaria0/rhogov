@@ -10,7 +10,7 @@ on:
 jobs:
   native:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -25,21 +25,34 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The same D-1 HTTP fixture as the nightly e2e job: since #143 the client
+      # signs genesis-bound deploys, which the older packaged node refuses.
+      - uses: actions/cache@v4
+        id: rnode-cache
+        with:
+          path: ~/.cache/quantum-os/rhogov-rnode
+          key: rhogov-rnode-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('quantum-os/scripts/localnet/build-rhogov-node.sh') }}
       - name: Install Rholo build dependencies
+        if: steps.rnode-cache.outputs.cache-hit != 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
-      - name: Build pinned Rholo
+      - name: Build or verify pinned Rholo
         run: bash quantum-os/scripts/localnet/build-rhogov-node.sh
       - name: Start disposable node
         env: { QOS_RNODE_DATA: "${{ runner.temp }}/rhogov-localnet" }
         run: |
-          (bash quantum-os/scripts/localnet/run-node.sh --rhogov --fresh > rnode.log 2>&1 &)
+          bash quantum-os/scripts/localnet/run-node.sh --rhogov --fresh > rnode.log 2>&1 &
+          node_pid=$!
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:40403/api/blocks/0/0 | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'; then exit 0; fi
+            if curl -fsS http://127.0.0.1:40403/api/blocks/0/0 | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'; then
+              head -n 2 rnode.log
+              exit 0
+            fi
+            kill -0 "$node_pid" || break
             sleep 2
           done
           cat rnode.log; exit 1
       - run: node --import tsx tests/council-sealed-chain.ts
-      - if: failure()
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: consent-native-log
