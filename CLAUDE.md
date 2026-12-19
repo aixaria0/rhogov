@@ -99,10 +99,9 @@ tests/        unit.ts   chain-check.ts (live API)   e2e/*.spec.ts (Playwright, f
     question from `risk` was tried and removed: it is confirm fatigue, and a dialog is
     more often dismissed unread than read. An explanation belongs in the screen or modal
     the person is already looking at.
-  - Never advise repeating a write that may still land:
-  `RNode.deploy` throws `StillUnknown` (keep the signature, don't retry), `NotCarried` (safe
-  to retry) or `DeployFailed` (ran and failed, fee charged). A reasonless refusal is
-  checked for 2 minutes before either verdict.
+  - Keep the signature and original genesis through ambiguous responses and timeouts.
+    An inclusion is provisional. A finalized failure is `DeployFailed` and still charges
+    phlo. Check settlement before clearing the receipt or presenting success.
   - It shows the centred, draggable progress card ("Waiting N s") and refreshes after the
     write.
   - On failure it shows a persistent error card and logs to `recentErrors`.
@@ -143,10 +142,9 @@ npm run test:chain       # the Gov API against a live node
 
 ### A node for chain and e2e tests
 
-- **Local node.** Use quantum-os's localnet. Clone quantum-os beside this repo, then run
-  `cd ../quantum-os/scripts/localnet && bash run-node.sh`. It needs `bin/rnode` built from
-  rholo `dev` @ `bc80abb` or later. It serves `http://127.0.0.1:40403`, the default
-  `RHOGOV_NODE`.
+- **Local node.** Follow the pinned Quantum OS checkout and `run-node.sh --rhogov`
+  steps in the README. This is the nightly D-1 HTTP fixture and serves
+  `http://127.0.0.1:40403`, the default node for both suites.
   - Run it in the background; it is long-lived.
   - The test keys (Alice/Bob/Carol/Dave in `tests/e2e/helpers.ts`) are funded at genesis.
 - **Playground.** Set `RHOGOV_NODE=https://playground.rhobot.net`. The same test keys are

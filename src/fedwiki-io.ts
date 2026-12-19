@@ -48,7 +48,13 @@ export async function loadWikiUrl(raw: string, signal?: AbortSignal): Promise<Im
   if (signal?.aborted) stop();
   const timer = setTimeout(stop, 15000);
   try {
-    const response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", cache: "no-store", signal: controller.signal });
+    let response: Response;
+    try {
+      response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", cache: "no-store", signal: controller.signal });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Wiki page could not be read (the site may have redirected; try the file import): ${detail}`);
+    }
     if (!response.ok || !response.body) throw new Error("Wiki page could not be read");
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -67,14 +73,27 @@ export async function loadWikiUrl(raw: string, signal?: AbortSignal): Promise<Im
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", stop); }
 }
 // Cache is explicitly best effort. A cache hit is never trusted without rehashing.
-// Keyed by content hash; documents are public or user-selected, no signing key.
+// Keep only the newest document and skip oversized pages so the snapshot cache
+// cannot exhaust localStorage and starve governance receipts.
+const SNAPSHOT_PREFIX = "rhogov.wiki.v1:";
+const SNAPSHOT_LATEST = SNAPSHOT_PREFIX + "latest";
+const SNAPSHOT_MAX_BYTES = 300 * 1024;
 export function saveWikiSnapshot(imported: ImportedWiki): boolean {
-  try { localStorage.setItem("rhogov.wiki.v1:" + imported.document.contentHash, JSON.stringify(imported.page)); return true; }
-  catch { return false; }
+  try {
+    const raw = JSON.stringify(imported.page);
+    if (new TextEncoder().encode(raw).byteLength > SNAPSHOT_MAX_BYTES) return false;
+    const previous = localStorage.getItem(SNAPSHOT_LATEST);
+    if (previous && previous !== imported.document.contentHash && typeof localStorage.removeItem === "function") {
+      localStorage.removeItem(SNAPSHOT_PREFIX + previous);
+    }
+    localStorage.setItem(SNAPSHOT_PREFIX + imported.document.contentHash, raw);
+    localStorage.setItem(SNAPSHOT_LATEST, imported.document.contentHash);
+    return true;
+  } catch { return false; }
 }
 export function readWikiSnapshot(doc: Attachment): WikiPage | null {
   try {
-    const raw = localStorage.getItem("rhogov.wiki.v1:" + doc.contentHash);
+    const raw = localStorage.getItem(SNAPSHOT_PREFIX + doc.contentHash);
     if (!raw) return null;
     const { page } = importWikiDocument(raw);
     return verifyWikiDocument(page, doc) ? page : null;

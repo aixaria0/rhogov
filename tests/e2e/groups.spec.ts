@@ -1,5 +1,6 @@
 // Groups end to end: invite link, names, trust, delegation, a weighted vote, inbox, invitations.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("a community decides with trust and delegation", async ({ browser }) => {
