@@ -13,7 +13,7 @@ import {
 } from "../chain/definition";
 import { Gov, type Group, type Issue, asksId, isMemberOf, isPending, makeId, pendingOf, q, qList, qSet } from "../chain/gov";
 import { displayName, gov, learnListed, myAddr } from "../state";
-import { ApproveModal, DelegateModal, learnFrom, useV4 } from "./groups";
+import { ApproveModal, DeclineInvitation, DelegateModal, learnFrom, useV4 } from "./groups";
 import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, usePeopleFilter } from "./kit";
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
@@ -390,7 +390,7 @@ function WaitingPanel({ d, issues, what }: { d: CouncilData; issues: Issue[]; wh
     if (ch.policy === "invite") await act(`Inviting ${nameOf(p)} to ${ch.name}`, (t) => G.invite(ch.id, p, t), {
       risk: "irreversible",
       key: `invite:${ch.id}:${p}`,
-      confirm: `Invite ${nameOf(p)} to ${ch.name}? Their address is written into the group's public state, where anyone can read it, and an invitation can't be withdrawn.`,
+      confirm: `Invite ${nameOf(p)} to ${ch.name}? Their address is recorded in the group's public state.`,
       done: "Invitation recorded on chain.",
     });
     await act(`Telling ${nameOf(p)} about ${ch.name}`, (t) => G.send(p, "invite", { gid: ch.id, group: ch.name, body: `You're invited to join ${ch.name} in ${d.group.name}, so your voice counts in its decisions.` }, t),
@@ -442,6 +442,7 @@ function JoinApproved({ d, chambers }: { d: CouncilData; chambers: Group[] }) {
     <div class="callout row between" style={{ marginTop: ".8rem" }}>
       <span>You're approved for <b>{chambers.map((c) => c.name).join(" and ")}</b>. Join to take part.</span>
       <button class="primary" onClick={join}>Join</button>
+      {chambers.map(ch => <div key={ch.id} aria-label={`${ch.name} invitation`}><DeclineInvitation g={ch} /></div>)}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { installIssueProgram } from "./rgov-core.js";
 // This is the Council extension of the vendored Issue/4 installer. Keep the
 // upstream contract byte-for-byte reproducible and fail closed if an extension
 // point changes when the vendor is refreshed.
-function replaceOnce(source, marker, replacement) {
+export function replaceOnce(source, marker, replacement) {
   const at = source.indexOf(marker);
   if (at < 0 || source.indexOf(marker, at + marker.length) >= 0) {
     throw new Error("Missing or ambiguous Council contract hook: " + marker);

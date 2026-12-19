@@ -13,6 +13,7 @@
 
 import * as core from "./rgov-core.js";
 import { installCouncilIssueProgram } from "./council-workflows-rho.js";
+import { installGroupExitProgram } from "./group-exit-rho.js";
 import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
@@ -89,6 +90,7 @@ export interface Group {
   name: string;
   policy: "open" | "invite";
   admins: string[];
+  adminReady?: string[];
   members: Member[];
   invited: string[];
   /**
@@ -228,6 +230,7 @@ export function toGroup(id: string, raw: RhoValue): Group | null {
     name: String(g.name ?? id),
     policy: g.policy === "invite" ? "invite" : "open",
     admins: keys(g.admins),
+    ...(g.adminReady ? { adminReady: keys(g.adminReady) } : {}),
     members,
     invited: keys(g.invited),
     asked: [],
@@ -536,6 +539,18 @@ export class Gov {
   }
   join(gid: string, label: string, t?: (s: string) => void) { return this.write(this.c.group, "join", [q(gid), q(label)], t); }
   leave(gid: string, t?: (s: string) => void) { return this.write(this.c.group, "leave", [q(gid)], t); }
+  private groupExitFeature?: Promise<boolean>;
+  supportsVoluntaryExit(): Promise<boolean> {
+    return (this.groupExitFeature ??= this.node.explore(core.readProgram(this.c.group, "exitSupported"))
+      .then(v => v[0] === true).catch(e => { this.groupExitFeature = undefined; throw e; }));
+  }
+  declineInvitation(gid: string, t?: (s: string) => void) { return this.write(this.c.group, "decline", [q(gid)], t); }
+  setAdminReady(gid: string, ready: boolean, t?: (s: string) => void) {
+    return this.write(this.c.group, "adminReady", [q(gid), String(ready)], t);
+  }
+  leaveWithSuccessor(gid: string, successor: string, t?: (s: string) => void) {
+    return this.write(this.c.group, "leave", [q(gid), q(successor)], t);
+  }
   invite(gid: string, addr: string, t?: (s: string) => void) { return this.write(this.c.group, "invite", [q(gid), q(addr)], t); }
   /** Withdraw an invitation (admins; Group/4 and later, see hasV4Contracts). */
   uninvite(gid: string, addr: string, t?: (s: string) => void) { return this.write(this.c.group, "uninvite", [q(gid), q(addr)], t); }
@@ -753,7 +768,7 @@ export class Gov {
   static async install(nodeUrl: string, key: string, onTick?: (s: string) => void,
     opts: { resume?: string; onSubmitted?: (sig: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
     const node = new RNode(nodeUrl, opts.genesis);
-    const term = forDeploy([core.installInboxProgram(), core.installGroupProgram(), installCouncilIssueProgram()].join("\n|\n"));
+    const term = forDeploy([core.installInboxProgram(), installGroupExitProgram(), installCouncilIssueProgram()].join("\n|\n"));
     onTick?.(opts.resume ? "Looking for the community you started earlier…" : "installing Inbox, Group and Issue…");
     if (!opts.resume) await gate(term, onTick);
     // Measured: each install uses ~390k phlo, so three fit in 2M with room to spare.

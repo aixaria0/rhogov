@@ -478,6 +478,17 @@ members, trust, delegation and censure (**Members & trust →**). Your seat is
 ordinary group membership on chain, so it follows your key to any browser; an
 invitation to a stakeholder group appears like any other group invitation.
 
+**Decline invitation** in the Inbox or group view clears your invitation and any
+pending join request on communities that support voluntary exit. To leave a group,
+open **Members & trust → About → Leave group**. Leaving withdraws both standing
+and issue delegations to and from your seat. While you are out, the group's live
+Council tally excludes your ballots. Signed ballots and closed decisions stay in
+the record, and rejoining does not restore withdrawn delegations.
+
+If you are the last admin and others remain, ask a member to use **Offer to take
+over as admin** on the group's About tab. You can then select that member and
+leave. The handoff and exit are recorded in one transaction.
+
 ### Voting power
 
 How much should each stakeholder group's view count? Everyone decides. On the
