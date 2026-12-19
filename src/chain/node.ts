@@ -5,9 +5,8 @@
 //   status  — what the node is (shard, height, phlo floor).
 //   explore — run a read-only term and get its values back. Unsigned, free, no
 //             block. rho:rchain:deployerId / deployId are NOT bound here.
-//   deploy  — sign a term, submit it, and wait for a block to carry it. The
-//             answer is whatever the term sent to rho:rchain:deployId, read
-//             back from GET /api/v1/deploy-status/{sig}.
+//   deploy  — sign a term, submit it, and wait for its inclusion block to finalize.
+//             The settlement route checks finality. The execution route supplies the result.
 //
 // Values arrive as rholo's externally tagged RhoExpr. Since AUDIT C38 the
 // payload sits under a `data` envelope ({"ExprInt":{"data":42}}); older builds
@@ -15,7 +14,9 @@
 // every one of those spellings (spec/API-SCHEMA.md rule 1, "the client accepting
 // both forms").
 
-import { type DeployData, revAddressOf, signDeployData } from "./keys";
+import { type DeployData, revAddressOf, signDeployData, signLegacyDeployData } from "./keys";
+import { exploreAdmissionRefusal } from "./errors";
+import TESTNET_RELEASE from "./releases/testnet.json" with { type: "json" };
 
 export type RhoValue =
   | null
@@ -73,7 +74,11 @@ export interface NodeStatus {
   autopropose?: boolean;
 }
 
-export class NodeError extends Error {}
+export class NodeError extends Error {
+  constructor(message: string, public readonly httpStatus?: number, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
 
 const rev = (dust: number) => `${(dust / 1e8).toLocaleString(undefined, { maximumFractionDigits: 4 })} REV`;
 
@@ -84,7 +89,7 @@ const rev = (dust: number) => `${(dust / 1e8).toLocaleString(undefined, { maximu
  * before the deploy leaves the browser, so a write that might still land can be
  * remembered across a reload.
  */
-export type Tick = ((s: string) => void) & { review?: (term: string) => Promise<boolean>; signed?: (sig: string) => void };
+export type Tick = ((s: string) => void) & { review?: (term: string) => Promise<boolean>; signed?: (sig: string, genesis?: string) => void };
 
 /** Not enough REV to pre-charge a deploy. `faucet` = this node can hand out test REV. */
 export class InsufficientFunds extends NodeError {
@@ -104,22 +109,44 @@ export class StillUnknown extends NodeError {
   constructor(public sig: string, message: string) { super(message); }
 }
 
-/** The deploy was definitely not carried: trying again is safe. */
-export class NotCarried extends NodeError {}
-
 /** The deploy ran in a block and failed. Its fee was charged. */
 export class DeployFailed extends NodeError {}
+export class DeployRefused extends NodeError {}
 
-/** The node refused a deploy with no reason, which can mean it was carried elsewhere. */
-class Unconfirmed extends NodeError {
-  constructor(public sig: string, public nodeSaid: string) { super(nodeSaid); }
+class NodeHttpError extends NodeError {
+  constructor(public status: number, message: string) { super(message, status); }
+}
+
+class Unconfirmed extends NodeError {}
+
+interface DeploySettlement {
+  deployId?: string;
+  stage?: string;
+  finalized?: boolean;
+  settlementConfirmed?: boolean;
+  blockHash?: string;
+}
+
+interface ExecutedDeploy {
+  deployResult?: unknown[];
+  deployError?: unknown;
+  block?: { blockHash?: string };
 }
 
 /** The newest block per node URL, shared by every RNode so one writer's block is every reader's. */
 const tips = new Map<string, { hash: string; at: number }>();
 
+// This exact playground release predates D-1. Retire this compatibility entry when it rolls forward.
+const LEGACY_PLAYGROUND = {
+  endpoint: "https://playground.rhobot.net",
+  genesis: "edd277849ea96848f983d854fa8eb92d942fda2e6b9d4937d4827da423a9f8d9",
+  build: "rholo node 0.1.0 (a5259969a7c5673ccdfc5dad97981d0a3607fcf0)",
+};
+// Exact build shipped in Quantum OS's legacy localnet fixture (rhogov#143).
+const LEGACY_LOCALNET_BUILD = "RChain Node 0.1.0 (bc80abbba42661f0252c04f931e6a4ac58bb6737)";
+
 export class RNode {
-  constructor(public url: string) {}
+  constructor(public url: string, private expectedGenesis?: string) {}
 
   private get base() { return this.url.replace(/\/+$/, ""); }
 
@@ -136,7 +163,7 @@ export class RNode {
     const text = await res.text();
     let body: unknown;
     try { body = JSON.parse(text); } catch { body = text; }
-    if (!res.ok) throw new NodeError(typeof body === "string" ? body.slice(0, 400) : `HTTP ${res.status}`);
+    if (!res.ok) throw new NodeHttpError(res.status, typeof body === "string" ? body.slice(0, 400) : `HTTP ${res.status}`);
     return body;
   }
 
@@ -158,14 +185,95 @@ export class RNode {
     return hash;
   }
 
+  /** Fresh finalized anchor for explicit evidence reads; no unfinalized or cached fallback. */
+  async evidenceAnchor(): Promise<string> {
+    const finalized = async (hash: string): Promise<boolean> => {
+      try {
+        return await this.request(`/api/is-finalized/${encodeURIComponent(hash)}`) === true;
+      } catch { return false; }
+    };
+    const latest = await this.request("/api/blocks/1") as { blockHash?: string }[];
+    const latestHash = Array.isArray(latest) ? latest[0]?.blockHash : undefined;
+    if (typeof latestHash === "string" && /^[0-9a-f]{64}$/i.test(latestHash) && await finalized(latestHash)) {
+      return latestHash;
+    }
+    const status = await this.status().catch(() => null);
+    const height = status?.latestBlockNumber;
+    if (typeof height === "number" && Number.isSafeInteger(height) && height >= 0) {
+      for (let end = height, tries = 0; end >= 0 && tries < 4; tries++, end -= 50) {
+        const from = Math.max(0, end - 49);
+        const blocks = await this.request(`/api/blocks/${from}/${end}`) as { blockHash?: string; blockNumber?: number }[];
+        if (Array.isArray(blocks)) {
+          const ordered = [...blocks].sort((a, b) => (b.blockNumber ?? -1) - (a.blockNumber ?? -1));
+          for (const block of ordered) {
+            const hash = block?.blockHash;
+            if (typeof hash === "string" && /^[0-9a-f]{64}$/i.test(hash) && await finalized(hash)) return hash;
+          }
+        }
+      }
+    }
+    throw new NodeError("No finalized evidence block available");
+  }
+
+  /** Strict post-state read against one specified block. Never falls back. */
+  async exploreAt(term: string, blockHash: string): Promise<RhoValue[]> {
+    if (!/^[0-9a-f]{64}$/i.test(blockHash)) throw new NodeError("Invalid evidence block hash");
+    const readOnce = async (): Promise<RhoValue[]> => {
+      const r = await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false });
+      const expr = (r as { expr?: unknown[] } | null)?.expr;
+      if (!Array.isArray(expr) || !expr.length) throw new NodeError("Missing pinned evidence response");
+      return expr.map(decode);
+    };
+    const backoff = [1000, 2000];
+    for (let attempt = 0; ; attempt++) {
+      try { return await readOnce(); }
+      catch (e) {
+        if (!(e instanceof NodeError) || !exploreAdmissionRefusal(e.message, e.httpStatus)) throw e;
+        if (attempt >= backoff.length) {
+          throw new NodeError("Node too busy to read right now. Wait a moment and try again.", e.httpStatus, { cause: e });
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, backoff[attempt] + Math.floor(Math.random() * 201)));
+      }
+    }
+  }
+
   /**
    * The hash of this node's genesis block: what tells one chain from another at
    * the same URL. A network restarted from a new genesis answers a different hash.
    */
   async genesis(): Promise<string | null> {
     const blocks = (await this.request("/api/blocks/0/0")) as { blockHash?: string; blockNumber?: number }[];
-    const b = Array.isArray(blocks) ? blocks.find((x) => x.blockNumber === 0) ?? blocks[0] : null;
+    const b = Array.isArray(blocks) ? blocks.find((x) => x.blockNumber === 0) : null;
     return b?.blockHash ?? null;
+  }
+
+  private async deployIdentity(status: NodeStatus, shardId: string): Promise<{ genesisHash: string; legacy: boolean }> {
+    const release = this.base === TESTNET_RELEASE.endpoint ? TESTNET_RELEASE : null;
+    const build = status.version?.node;
+    const playground = this.base === LEGACY_PLAYGROUND.endpoint && build === LEGACY_PLAYGROUND.build;
+    if (build === LEGACY_LOCALNET_BUILD || (build === LEGACY_PLAYGROUND.build && !playground)) {
+      throw new NodeError("This Rholo build predates genesis-bound HTTP deploy signing. Upgrade the node before sending.");
+    }
+    const pinned = release?.genesisBlockHash ?? (playground ? LEGACY_PLAYGROUND.genesis : this.expectedGenesis);
+    if (!pinned || !/^[a-f0-9]{64}$/i.test(pinned)) {
+      throw new NodeError("This network has no accepted genesis for signing. Check the network in setup before sending.");
+    }
+    if ((release && (status.networkId !== release.networkId || shardId !== release.shardId)) ||
+        (this.expectedGenesis && this.expectedGenesis.toLowerCase() !== pinned.toLowerCase())) {
+      throw new NodeError("This node serves a different chain from the one selected. Check the network before sending.");
+    }
+    const topology = await this.request("/api/v1/shards") as {
+      primaryShard?: string; shards?: { shardId?: string; genesisHash?: string }[];
+    };
+    const shard = topology.shards?.find((row) => row.shardId === shardId);
+    // Older builds omit the field. The block-zero range belongs only to the primary shard.
+    const observed = shard?.genesisHash ?? (
+      shard && topology.primaryShard === shardId ? await this.genesis() : null
+    );
+    if (typeof observed !== "string" || observed.toLowerCase() !== pinned.toLowerCase()) {
+      throw new NodeError("The node did not report the expected genesis for this shard. Check the network before sending.");
+    }
+    return { genesisHash: pinned, legacy: playground && shard?.genesisHash == null };
   }
 
   /** Forget the cached tip — after a write, so the next read sees it. */
@@ -186,19 +294,40 @@ export class RNode {
       if (typeof r === "string") throw new NodeError(r);
       return (((r ?? {}) as { expr?: unknown[] }).expr ?? []).map(decode);
     };
-    const blockHash = await this.latestHash().catch(() => null);
-    if (blockHash) {
-      try {
-        return pick(await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false }));
-      } catch (e) {
-        if (!/not found|404|unknown route/i.test((e as Error).message)) throw e;
+    let blockHash = await this.latestHash().catch(() => null);
+    const readOnce = async () => {
+      if (blockHash) {
+        try {
+          return pick(await this.post("/api/explore-deploy-by-block-hash", { term, blockHash, usePreStateHash: false }));
+        } catch (e) {
+          // A busy response is not an absent route. Keep the same read anchor.
+          if (!(e instanceof NodeError) || exploreAdmissionRefusal(e.message, e.httpStatus)
+              || !(e.httpStatus === 404 || /not found|404|unknown route/i.test(e.message))) throw e;
+          blockHash = null; // older node: the finalized endpoint is the fallback
+        }
+      }
+      return pick(await this.post("/api/explore-deploy", term));
+    };
+
+    // A read-only term may be retried after admission refusal. In-flight
+    // admission on Rholo answers 429 with Retry-After: 1; jitter avoids having
+    // concurrent screen reads all contend for the slot again at the same time.
+    // This loop never surrounds signing, deployment, or settlement.
+    const backoff = [1000, 2000];
+    for (let attempt = 0; ; attempt++) {
+      try { return await readOnce(); }
+      catch (e) {
+        if (!(e instanceof NodeError) || !exploreAdmissionRefusal(e.message, e.httpStatus)) throw e;
+        if (attempt >= backoff.length) {
+          throw new NodeError("Node too busy to read right now. Wait a moment and try again.", e.httpStatus, { cause: e });
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, backoff[attempt] + Math.floor(Math.random() * 201)));
       }
     }
-    return pick(await this.post("/api/explore-deploy", term));
   }
 
   /** Sign and submit. Returns the deploy's signature, which is how it is found again. */
-  async submit(term: string, key: string, phloLimit = 1_000_000, beforeSend?: (sig: string) => void): Promise<string> {
+  async submit(term: string, key: string, phloLimit = 1_000_000, beforeSend?: (sig: string, genesis: string) => void): Promise<string> {
     const st = await this.status().catch(() => ({} as NodeStatus));
     // The shard a deploy must carry is the chain's own — `/testnet`, `/playground`, `/root`. The node
     // reports the full id in `/api/status` and refuses a deploy that names any other one
@@ -207,6 +336,7 @@ export class RNode {
     // shard is a deploy the node throws away.
     const shardId = st.shardId;
     if (!shardId) throw new NodeError("the node did not report its shardId; the deploy would be refused");
+    const identity = await this.deployIdentity(st, shardId);
     // The node pre-charges phloLimit × phloPrice, and a deploy it cannot charge
     // fails with no useful reason ("deploy error message not available…").
     // Check first and say what is actually wrong.
@@ -221,72 +351,132 @@ export class RNode {
       validAfterBlockNumber: Math.max(0, (st.latestBlockNumber ?? 0) - 1),
       shardId,
     };
-    const { deployer, signature } = signDeployData(data, key);
-    beforeSend?.(signature); // before the POST, so a reply lost on the way back still leaves the signature behind
+    const { deployer, signature } = identity.legacy
+      ? signLegacyDeployData(data, key)
+      : signDeployData(data, key, identity.genesisHash);
+    beforeSend?.(signature, identity.genesisHash); // Persist the receipt before the POST.
     let reply: unknown;
     try {
       reply = await this.post("/api/deploy", { data, deployer, signature, sigAlgorithm: "secp256k1" });
     } catch (e) {
-      // The node's answer for a deploy it would not take says nothing about why,
-      // and "executed on another node" can mean it WAS carried. The balance was
-      // checked above, so look for it before saying anything about retrying.
-      if (/not available in cache|executed on another node/i.test((e as Error).message)) throw new Unconfirmed(signature, (e as Error).message);
-      throw e;
+      // Only a definite admission refusal clears the receipt. An opaque refusal,
+      // timeout or unavailable gateway can occur after the node carried the deploy.
+      if (e instanceof NodeHttpError && e.status === 400 &&
+          /^(Deploy signature is invalid|Invalid signature|Deploy shardId |Phlo price |Deploy validAfterBlockNumber )/i.test(e.message)) throw new DeployRefused(e.message);
+      throw new Unconfirmed(String(e));
     }
     const text = typeof reply === "string" ? reply : JSON.stringify(reply);
-    if (!/success/i.test(text)) throw new NodeError(text);
+    if (!/^success(?:[!\s]|$)/i.test(text)) throw new Unconfirmed(text);
     return signature;
   }
 
-  /**
-   * Wait for a block to carry the deploy, then return what it sent to deployId.
-   * `onTick` reports progress so the UI can say "waiting for a block…".
-   */
+  private async settlement(sig: string): Promise<DeploySettlement> {
+    try {
+      const row = await this.request(`/api/v1/deploy-settlement/${encodeURIComponent(sig)}`) as DeploySettlement;
+      if (row?.deployId !== sig) throw new NodeError("The node did not report settlement for this deploy.");
+      return row;
+    } catch (e) {
+      // The pinned playground predates the settlement route. Its block-specific
+      // finality read is still authoritative for the execution's inclusion block.
+      if (!(e instanceof NodeHttpError) || e.status !== 404 || this.base !== LEGACY_PLAYGROUND.endpoint ||
+          this.expectedGenesis !== LEGACY_PLAYGROUND.genesis ||
+          (await this.status()).version?.node !== LEGACY_PLAYGROUND.build) throw e;
+      const row = await this.executionStatus(sig);
+      const success = row?.ProcessedWithSuccess ?? row?.processedWithSuccess;
+      const failure = row?.ProcessedWithError ?? row?.processedWithError;
+      const blockHash = (success ?? failure)?.block?.blockHash;
+      if (!blockHash) return { deployId: sig, stage: "notProcessed" };
+      const finalized = await this.request(`/api/is-finalized/${encodeURIComponent(blockHash)}`) === true;
+      return { deployId: sig, finalized, blockHash, settlementConfirmed: finalized && !!success,
+        stage: finalized ? (success ? "finalizedSuccess" : "finalizedError") : "includedUnfinalized" };
+    }
+  }
+
+  private async executionStatus(sig: string): Promise<Record<string, ExecutedDeploy>> {
+    return await this.request(`/api/v1/deploy-status/${encodeURIComponent(sig)}`) as Record<string, ExecutedDeploy>;
+  }
+
+  private async execution(sig: string, settlement: DeploySettlement): Promise<ExecutedDeploy | null> {
+    const row = await this.executionStatus(sig);
+    const executed = settlement.stage === "finalizedSuccess"
+      ? row?.ProcessedWithSuccess ?? row?.processedWithSuccess
+      : row?.ProcessedWithError ?? row?.processedWithError;
+    return executed?.block?.blockHash === settlement.blockHash ? executed ?? null : null;
+  }
+
+  private async terminal(sig: string, row: DeploySettlement): Promise<"landed" | "failed" | null> {
+    if (row.finalized !== true || !row.blockHash) return null;
+    const succeeded = row.stage === "finalizedSuccess" && row.settlementConfirmed === true;
+    if (!succeeded && row.stage !== "finalizedError") return null;
+    const expected = this.expectedGenesis;
+    if (!expected || (await this.genesis())?.toLowerCase() !== expected.toLowerCase()) {
+      throw new StillUnknown(sig, "This deploy's original chain cannot be verified here. Keep its saved signature and check the original network.");
+    }
+    return succeeded ? "landed" : "failed";
+  }
+
+  /** Wait for settlement, then read the result from that same inclusion block. */
   async outcome(sig: string, { timeoutMs = 15 * 60_000, onTick, unconfirmed = false }: { timeoutMs?: number; onTick?: (s: string) => void; unconfirmed?: boolean } = {}): Promise<RhoValue[]> {
     const start = Date.now(), until = start + timeoutMs;
     let delay = 800;
     while (Date.now() < until) {
       await new Promise((r) => setTimeout(r, delay));
       delay = Math.min(delay * 1.4, 4000);
-      let j: Record<string, any>;
-      try { j = (await this.request(`/api/v1/deploy-status/${sig}`)) as Record<string, any>; } catch { continue; }
-      const ok = j?.ProcessedWithSuccess ?? j?.processedWithSuccess;
-      if (ok) { this.invalidate(); return ((ok.deployResult ?? []) as unknown[]).map(decode); }
-      const bad = j?.ProcessedWithError ?? j?.processedWithError;
-      if (bad) throw new DeployFailed(`The node ran it in a block and it failed, so nothing changed; its fee was still charged. The node said: ${String(bad.deployError ?? JSON.stringify(bad)).slice(0, 400)}`);
-      const np = j?.NotProcessed ?? j?.notProcessed;
-      onTick?.(unconfirmed ? "unconfirmed" : Date.now() - start > 4 * 60_000 ? "slow" : np?.status ? String(np.status) : "waiting");
+      try {
+        const row = await this.settlement(sig);
+        const terminal = await this.terminal(sig, row);
+        if (terminal) {
+          const executed = await this.execution(sig, row);
+          if (terminal === "failed") {
+            const reason = executed?.deployError;
+            const detail = reason ? ` The node said: ${String(reason).slice(0, 400)}` : "";
+            throw new DeployFailed(`The deploy finalized with an error. Its fee was still charged.${detail}`);
+          }
+          if (Array.isArray(executed?.deployResult)) {
+            this.invalidate();
+            return executed.deployResult.map(decode);
+          }
+        }
+        onTick?.(row.stage === "includedUnfinalized" || row.stage === "finalityUnknown" ? "finalizing"
+          : row.stage === "pooled" ? "Pooled"
+          : unconfirmed ? "unconfirmed"
+          : Date.now() - start > 4 * 60_000 ? "slow" : "waiting");
+      } catch (e) {
+        if (e instanceof DeployFailed || e instanceof StillUnknown) throw e;
+      }
     }
-    if (unconfirmed)
-      throw new NotCarried("The node didn't accept this, and it hasn't appeared in any block in the 2 minutes rhogov watched for it, so it was not carried and nothing was charged. It's safe to try again.");
-    throw new StillUnknown(sig, "It hasn't appeared in a block after 15 minutes, so this network is stalled. It may still be carried later. Don't repeat it yet, or it could happen twice: check again later: Account lists it, to look it up (for a community, the setup screen offers to look for this one instead of installing another).");
+    throw new StillUnknown(sig, "The node hasn't confirmed finality for this deploy yet. Don't repeat it yet: check the saved signature in Account or look for the community you already started.");
   }
 
-  /** One look at a signed deploy, without waiting: in a block (and how it went), or not yet. */
+  /** One check of a saved write. Clear its receipt only after finality. */
   async deployStatus(sig: string): Promise<"landed" | "failed" | "waiting"> {
-    const j = (await this.request(`/api/v1/deploy-status/${sig}`)) as Record<string, any>;
-    if (j?.ProcessedWithSuccess ?? j?.processedWithSuccess) { this.invalidate(); return "landed"; }
-    if (j?.ProcessedWithError ?? j?.processedWithError) return "failed";
-    return "waiting";
+    const row = await this.settlement(sig);
+    const status = await this.terminal(sig, row);
+    if (status === "landed") this.invalidate();
+    return status ?? "waiting";
   }
 
-  /**
-   * Submit and wait for the outcome. `onSubmitted` gets the signature as soon as
-   * it exists, so a caller can remember a deploy that might still land later.
-   */
-  async deploy(term: string, key: string, opts: { phloLimit?: number; onTick?: Tick; onSubmitted?: (sig: string) => void } = {}): Promise<RhoValue[]> {
-    let sig: string;
+  /** Save the signature and its chain before submission, then follow that receipt. */
+  async deploy(term: string, key: string, opts: { phloLimit?: number; onTick?: Tick; onSubmitted?: (sig: string, genesis: string) => void } = {}): Promise<RhoValue[]> {
+    let receipt: { sig: string; genesis: string } | undefined;
+    let unconfirmed = false;
     try {
-      sig = await this.submit(term, key, opts.phloLimit, opts.onTick?.signed);
+      await this.submit(term, key, opts.phloLimit, (sig, genesis) => {
+        opts.onTick?.signed?.(sig, genesis);
+        opts.onSubmitted?.(sig, genesis);
+        receipt = { sig, genesis };
+      });
     } catch (e) {
-      if (!(e instanceof Unconfirmed)) throw e;
-      opts.onSubmitted?.(e.sig);
-      opts.onTick?.("unconfirmed");
-      return this.outcome(e.sig, { onTick: opts.onTick, timeoutMs: 120_000, unconfirmed: true });
+      if (!(e instanceof Unconfirmed) || !receipt) throw e;
+      unconfirmed = true;
     }
-    opts.onSubmitted?.(sig);
-    opts.onTick?.("submitted");
-    return this.outcome(sig, { onTick: opts.onTick });
+    if (!receipt) throw new NodeError("No signed deploy receipt was made.");
+    opts.onTick?.(unconfirmed ? "unconfirmed" : "submitted");
+    return new RNode(this.url, receipt.genesis).outcome(receipt.sig, {
+      onTick: opts.onTick,
+      timeoutMs: unconfirmed ? 120_000 : undefined,
+      unconfirmed,
+    });
   }
 
   /** REV balance of an address, in dust (1 REV = 10^8). */

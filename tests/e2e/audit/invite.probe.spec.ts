@@ -1,3 +1,4 @@
+import { closeTestContext } from "../explore-lifecycle";
 // invite.probe.spec.ts — entry states S5–S6: arriving from an invite link.
 // Personas: the stranded stranger (P-A) and the invited outsider with no key (P-F).
 //
@@ -7,7 +8,8 @@
 //
 // The *working* invite behaviour — opening a community you already know — is a guard
 // and lives in tests/e2e/cold-start.spec.ts, where it runs in the normal suite.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "../fixtures";
 import { APP, KEYS, coldStart, decodeInvite, open, person, seed, type Invite } from "../helpers-audit";
 
 // NOT .serial: an audit must enumerate every finding. See cold-start.probe.spec.ts.
@@ -19,7 +21,7 @@ test.describe("invitations (S5–S7)", () => {
     const host = await person(browser, "invite-host");
     invite = await coldStart(host, "Bob");
     c = decodeInvite(invite);
-    await host.context().close();
+    await closeTestContext(host.context());
   });
 
   test("P6 — a damaged invite offers a way out in the page [CS-006]", async ({ browser }) => {

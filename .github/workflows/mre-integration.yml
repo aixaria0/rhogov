@@ -16,10 +16,10 @@ jobs:
           node-version: '22'
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
-      - name: Fetch exact upstream Profile-A source (unmerged PR #318)
+      - name: Fetch exact upstream Profile-A source (merged QOS #318)
         run: |
           git clone --quiet https://github.com/rhovision-org/quantum-os.git /tmp/qos-mre
-          git -C /tmp/qos-mre checkout --quiet 1849e330e507c0b309681c6056ce15a095783167
+          git -C /tmp/qos-mre checkout --quiet 58b8959764c0648706ce4a6c30b44c676debd8af
           echo '99b85c395e792eed8b30708d493c03f87d778965634b6db449a04d77759d832f  /tmp/qos-mre/crates/mre-core/tests/qlf_vectors.json' | sha256sum -c -
       - name: Build and test real Rust implementation
         run: |

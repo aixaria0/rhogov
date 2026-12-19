@@ -9,12 +9,18 @@ async function main() {
     assert.equal(canonicalRational(bad), false, bad);
   }
   const input = { prior: "1/100", likelihoodGivenH: "1", likelihoodGivenNotH: "1/9801" };
+  await assert.rejects(() => previewMre({ prior: "2", likelihoodGivenH: "1", likelihoodGivenNotH: "1/2" },
+    async () => ({ evidence: "1/2", posteriorGivenE: "1", posteriorGivenNotE: "0" })), /probability/);
+  await assert.rejects(() => previewMre({ prior: "1/2", likelihoodGivenH: "-1", likelihoodGivenNotH: "1/2" },
+    async () => ({ evidence: "1/2", posteriorGivenE: "1", posteriorGivenNotE: "0" })), /probability/);
   await assert.rejects(() => previewMre(input), /binding unavailable/);
   const result = await previewMre(input, async () => ({ evidence: "1/99", posteriorGivenE: "99/100", posteriorGivenNotE: "0" }));
   assert.equal(result.appliedToTally, false);
   assert.equal(result.mode, "read-only");
   assert.equal(result.output.posteriorGivenE, "99/100");
   await assert.rejects(() => previewMre(input, async () => ({ evidence: "1/99", posteriorGivenE: "0.99", posteriorGivenNotE: "0" })), /Invalid native/);
+  await assert.rejects(() => previewMre(input, async () => ({ evidence: "99/98", posteriorGivenE: "1", posteriorGivenNotE: "0" })), /Invalid native/);
+  await assert.rejects(() => previewMre(input, async () => ({ evidence: "1/99", posteriorGivenE: "99/100", posteriorGivenNotE: "3/2" })), /Invalid native/);
   console.log("MrE adapter transport/fail-closed tests PASS");
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -31,16 +31,23 @@ export function canonicalRational(text: string): boolean {
   return a === 1n;
 }
 
+/** Canonical rational in the probability interval [0, 1]. */
+export function probabilityRational(text: string): boolean {
+  if (!canonicalRational(text)) return false;
+  const [n, d = "1"] = text.split("/");
+  return BigInt(n) >= 0n && BigInt(n) <= BigInt(d);
+}
+
 /** Preview only. Native results are NOT independently authenticated by this transport check. */
 export async function previewMre(input: MreInput, native?: MreNative): Promise<MrePreview> {
   if (!native) throw new Error("MrE native binding unavailable; calibrated trust disabled");
-  if (![input.prior, input.likelihoodGivenH, input.likelihoodGivenNotH].every(canonicalRational)) {
-    throw new Error("MrE requires canonical rational strings");
+  if (![input.prior, input.likelihoodGivenH, input.likelihoodGivenNotH].every(probabilityRational)) {
+    throw new Error("MrE requires canonical probability rationals in [0,1]");
   }
   const output = await native(input);
-  if (!output || !canonicalRational(output.evidence) ||
-      !canonicalRational(output.posteriorGivenE) ||
-      (output.posteriorGivenNotE !== null && !canonicalRational(output.posteriorGivenNotE))) {
+  if (!output || !probabilityRational(output.evidence) ||
+      !probabilityRational(output.posteriorGivenE) ||
+      (output.posteriorGivenNotE !== null && !probabilityRational(output.posteriorGivenNotE))) {
     throw new Error("Invalid native MrE response");
   }
   return { profile: MRE_PROFILE, vectorSha256: MRE_VECTOR_SHA256,
