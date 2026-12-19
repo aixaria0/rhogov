@@ -32,7 +32,7 @@ export interface WikiNativeEvidence {
 /** Only the supermajority rule is connected in this slice. Other rules need
  * authenticated objection/proxy/time facts. A caller must not interpret this
  * block-scoped advisory result as finalized or as a record authorization. */
-export async function readWikiSupermajority(c: Community, iid: string, node = new RNode(c.node)): Promise<WikiNativeEvidence> {
+export async function readWikiSupermajority(c: Community, iid: string, node = new RNode(c.node, c.chain)): Promise<WikiNativeEvidence> {
   const blockHash = await node.evidenceAnchor();
   const read = async (uri: string, verb: string, args: string[] = []) => {
     const r = await node.exploreAt(readProgram(uri, verb, args), blockHash);
