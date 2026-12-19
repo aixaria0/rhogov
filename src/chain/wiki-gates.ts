@@ -3,11 +3,12 @@
 // Native RhoGov weights are inputs, not recomputed by this module.
 export type MergeRule =
   | { kind: "single-approver"; steward: string }
-  | { kind: "supermajority"; chamberQuorum?: boolean }
-  | { kind: "no-reasoned-objection"; deadline: number }
+  | { kind: "supermajority"; chamberQuorum?: boolean; threshold?: number }
+  | { kind: "no-reasoned-objection"; deadline: number; quorum?: number }
   | { kind: "unanimous"; scope: "members" | "chambers" };
 
-export const DEFAULT_WIKI_RULE: MergeRule = Object.freeze({ kind: "supermajority", chamberQuorum: true });
+export const DEFAULT_WIKI_RULE: MergeRule = Object.freeze({ kind: "supermajority", chamberQuorum: true, threshold: 0.75 });
+export const DEFAULT_CONSENT_QUORUM = 0.5;
 
 export interface MergeChamber {
   id: string;
@@ -23,17 +24,26 @@ export interface MergeSnapshot {
   chambers: MergeChamber[];
   // These are verified effective proxies from the adapter, not user claims.
   stewardProxy?: Record<string, string>;
-  objections: { member: string; candidate: string; reason: string }[];
+  objections: { member: string; candidate: string; reason: string; withdrawn?: boolean }[];
   // A consensus comparison uses a supplied snapshot time, not Date.now().
   asOf: number;
   hold: boolean;
   complete: boolean;
+}
+export interface MergeParticipation {
+  responded: string[];
+  consented: string[];
+  objected: string[];
+  abstained: string[];
+  silent: string[];
 }
 export interface MergeVerdict {
   passed: boolean;
   winner: string | null;
   scores: Record<string, number>;
   minorities: string[];
+  objections: { member: string; candidate: string; reason: string }[];
+  participation: MergeParticipation;
   reason: string;
 }
 const hash = /^[0-9a-f]{64}$/;
@@ -67,8 +77,10 @@ const approves = (b: Record<string, string[]>, who: string, candidate: string) =
 export function evaluateWikiMerge(rule: MergeRule, x: MergeSnapshot): MergeVerdict {
   const candidates = ordered(x.candidates);
   const scores = Object.fromEntries(candidates.map(c => [c, 0]));
-  const pending = (reason: string): MergeVerdict => ({ passed: false, winner: null, scores, minorities: candidates, reason });
-  const passed = (winner: string): MergeVerdict => ({ passed: true, winner, scores, minorities: candidates.filter(c => c !== winner), reason: "rule satisfied" });
+  let participation: MergeParticipation = { responded: [], consented: [], objected: [], abstained: [], silent: [] };
+  let recordedObjections: MergeVerdict["objections"] = [];
+  const pending = (reason: string): MergeVerdict => ({ passed: false, winner: null, scores, minorities: candidates, objections: recordedObjections, participation, reason });
+  const passed = (winner: string): MergeVerdict => ({ passed: true, winner, scores, minorities: candidates.filter(c => c !== winner), objections: recordedObjections, participation, reason: "rule satisfied" });
   if (!x.complete) return pending("incomplete evidence");
   if (x.hold) return pending("facilitator hold");
   if (!candidates.length || !unique(candidates) || candidates.some(c => !hash.test(c)) ||
@@ -80,7 +92,17 @@ export function evaluateWikiMerge(rule: MergeRule, x: MergeSnapshot): MergeVerdi
     return pending("invalid ballot evidence");
   if (x.objections.some(o => !eligible.has(o.member) || !known.has(o.candidate) || !o.reason.trim()))
     return pending("invalid objection evidence");
-  const blocked = new Set(x.objections.map(o => o.candidate));
+  recordedObjections = x.objections
+    .filter(o => !o.withdrawn)
+    .map(o => ({ member: o.member, candidate: o.candidate, reason: o.reason }))
+    .sort((p, q) => p.member.localeCompare(q.member) || p.candidate.localeCompare(q.candidate) || p.reason.localeCompare(q.reason));
+  const objectedSet = new Set(recordedObjections.map(o => o.member));
+  const consented = ordered(x.eligible.filter(v => own(x.ballots, v) && x.ballots[v].length > 0 && !objectedSet.has(v)));
+  const abstained = ordered(x.eligible.filter(v => own(x.ballots, v) && x.ballots[v].length === 0 && !objectedSet.has(v)));
+  const responded = ordered([...new Set([...consented, ...abstained, ...objectedSet])].filter(v => eligible.has(v)));
+  const silentMembers = ordered(x.eligible.filter(v => !responded.includes(v)));
+  participation = { responded, consented, objected: ordered([...objectedSet]), abstained, silent: silentMembers };
+  const blocked = new Set(recordedObjections.map(o => o.candidate));
   const select = (winners: string[]): MergeVerdict => winners.length === 1 ? passed(winners[0])
     : pending(winners.length ? "multiple qualifying candidates" : "threshold not met");
 
@@ -94,7 +116,11 @@ export function evaluateWikiMerge(rule: MergeRule, x: MergeSnapshot): MergeVerdi
   }
   if (rule.kind === "no-reasoned-objection") {
     if (!Number.isSafeInteger(rule.deadline) || rule.deadline < 0) return pending("invalid deadline");
+    const quorum = rule.quorum ?? DEFAULT_CONSENT_QUORUM;
+    if (!Number.isFinite(quorum) || quorum <= 0 || quorum > 1) return pending("invalid quorum");
     if (x.asOf < rule.deadline) return pending("consent window open");
+    const responseShare = fraction(BigInt(participation.responded.length), BigInt(x.eligible.length));
+    if (compare(responseShare, decimal(quorum)) <= 0) return pending("no-quorum");
     return select(candidates.filter(c => !blocked.has(c)));
   }
   if (rule.kind === "unanimous" && rule.scope === "members")
@@ -140,8 +166,10 @@ export function evaluateWikiMerge(rule: MergeRule, x: MergeSnapshot): MergeVerdi
   if (rule.chamberQuorum !== false && silent) return pending("chamber quorum missing");
   // Unique leader; exact decimal fractions prevent a display rounding error
   // from silently promoting a candidate just below the threshold.
+  const threshold = rule.threshold ?? 0.75;
+  if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1) return pending("invalid threshold");
   const ranked = [...candidates].sort((a, b) => compare(exactScores[b], exactScores[a]) || (a < b ? -1 : a > b ? 1 : 0));
-  return select(compare(exactScores[ranked[0]], [3n, 4n]) >= 0 && (ranked.length === 1 || compare(exactScores[ranked[0]], exactScores[ranked[1]]) > 0) ? [ranked[0]] : []);
+  return select(compare(exactScores[ranked[0]], decimal(threshold)) >= 0 && (ranked.length === 1 || compare(exactScores[ranked[0]], exactScores[ranked[1]]) > 0) ? [ranked[0]] : []);
 }
 
 /** Rules with unlike semantics are not ordered by a numeric threshold. An
@@ -149,8 +177,8 @@ export function evaluateWikiMerge(rule: MergeRule, x: MergeSnapshot): MergeVerdi
  * are not silently classified as stronger. Integration remains a later gate. */
 export function sameMergeRule(a: MergeRule, b: MergeRule): boolean {
   if (a.kind === "single-approver" && b.kind === a.kind) return a.steward === b.steward;
-  if (a.kind === "supermajority" && b.kind === a.kind) return (a.chamberQuorum !== false) === (b.chamberQuorum !== false);
-  if (a.kind === "no-reasoned-objection" && b.kind === a.kind) return a.deadline === b.deadline;
+  if (a.kind === "supermajority" && b.kind === a.kind) return (a.chamberQuorum !== false) === (b.chamberQuorum !== false) && (a.threshold ?? 0.75) === (b.threshold ?? 0.75);
+  if (a.kind === "no-reasoned-objection" && b.kind === a.kind) return a.deadline === b.deadline && (a.quorum ?? DEFAULT_CONSENT_QUORUM) === (b.quorum ?? DEFAULT_CONSENT_QUORUM);
   if (a.kind === "unanimous" && b.kind === a.kind) return a.scope === b.scope;
   return false;
 }

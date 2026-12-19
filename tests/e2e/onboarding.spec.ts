@@ -1,7 +1,8 @@
 // Member onboarding: someone asks to join an invite-only stakeholder group, shows
 // as pending, and the facilitator approves them in one step: invited into the
 // group, trusted there, and added to the open votes. They then join with one click.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("a request to join is approved in one step", async ({ browser }) => {

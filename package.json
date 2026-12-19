@@ -9,9 +9,10 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node src/chain/rgov-core.js --selftest && tsx tests/unit.ts && node --import tsx --test tests/name-scope.test.ts && node --import tsx --test tests/governance-boundaries.test.ts && node --import tsx --test tests/fedwiki.test.ts tests/fedwiki-io.test.ts tests/wiki-gates.test.ts",
+    "test": "node src/chain/rgov-core.js --selftest && tsx tests/unit.ts && node --import tsx --test tests/name-scope.test.ts && node --import tsx --test tests/governance-boundaries.test.ts && node --import tsx --test tests/explore-lifecycle.test.ts && node --import tsx --test tests/explore-admission.test.ts && node --import tsx --test tests/fedwiki.test.ts tests/fedwiki-io.test.ts tests/wiki-gates.test.ts",
     "test:chain": "tsx tests/chain-check.ts",
     "test:e2e": "playwright test",
+    "test:release-candidate": "node tests/e2e/run-release-candidate.mjs",
     "test:audit": "npm run build && RHOGOV_AUDIT=1 playwright test tests/e2e/audit",
     "test:redteam": "npm run build && RHOGOV_REDTEAM=1 playwright test tests/e2e/redteam"
   },
