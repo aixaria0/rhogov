@@ -279,8 +279,8 @@ const policy = {version:"consent-policy/1",rollPolicy:"open",reobject:true,freez
 const combinedBoard = openIssue + ".args";
 await alice.openIssue(combinedBoard,"council-fixture","Combined arguments","args",["Before combined"],[a,b,c]);
 await alice.openIssue(openIssue,"council-fixture","Open policy","approval",["Option A"],[a]);
-await assert.rejects(bob.startCouncilConsentCombined(openIssue,0,120,policy),/consent needs/);
-await alice.startCouncilConsentCombined(openIssue,0,120,policy);
+await assert.rejects(bob.startCouncilConsentCombined(openIssue,0,100,policy),/consent needs/);
+await alice.startCouncilConsentCombined(openIssue,0,100,policy);
 const opened = (await alice.issue(openIssue))!.consent!;
 assert.deepEqual(opened.policy,policy);
 assert.deepEqual(opened.openingRoll,[a]);
