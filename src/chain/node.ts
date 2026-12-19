@@ -15,7 +15,8 @@
 // every one of those spellings (spec/API-SCHEMA.md rule 1, "the client accepting
 // both forms").
 
-import { type DeployData, revAddressOf, signDeployData } from "./keys";
+import { type DeployData, revAddressOf, signDeployData, signLegacyDeployData } from "./keys";
+import TESTNET_RELEASE from "./releases/testnet.json" with { type: "json" };
 
 export type RhoValue =
   | null
@@ -118,8 +119,17 @@ class Unconfirmed extends NodeError {
 /** The newest block per node URL, shared by every RNode so one writer's block is every reader's. */
 const tips = new Map<string, { hash: string; at: number }>();
 
+// This exact playground release predates D-1. Retire this compatibility entry when it rolls forward.
+const LEGACY_PLAYGROUND = {
+  endpoint: "https://playground.rhobot.net",
+  genesis: "edd277849ea96848f983d854fa8eb92d942fda2e6b9d4937d4827da423a9f8d9",
+  build: "rholo node 0.1.0 (a5259969a7c5673ccdfc5dad97981d0a3607fcf0)",
+};
+// Exact build shipped in Quantum OS's legacy localnet fixture (rhogov#143).
+const LEGACY_LOCALNET_BUILD = "RChain Node 0.1.0 (bc80abbba42661f0252c04f931e6a4ac58bb6737)";
+
 export class RNode {
-  constructor(public url: string) {}
+  constructor(public url: string, private expectedGenesis?: string) {}
 
   private get base() { return this.url.replace(/\/+$/, ""); }
 
@@ -164,8 +174,37 @@ export class RNode {
    */
   async genesis(): Promise<string | null> {
     const blocks = (await this.request("/api/blocks/0/0")) as { blockHash?: string; blockNumber?: number }[];
-    const b = Array.isArray(blocks) ? blocks.find((x) => x.blockNumber === 0) ?? blocks[0] : null;
+    const b = Array.isArray(blocks) ? blocks.find((x) => x.blockNumber === 0) : null;
     return b?.blockHash ?? null;
+  }
+
+  private async deployIdentity(status: NodeStatus, shardId: string): Promise<{ genesisHash: string; legacy: boolean }> {
+    const release = this.base === TESTNET_RELEASE.endpoint ? TESTNET_RELEASE : null;
+    const build = status.version?.node;
+    const playground = this.base === LEGACY_PLAYGROUND.endpoint && build === LEGACY_PLAYGROUND.build;
+    if (build === LEGACY_LOCALNET_BUILD || (build === LEGACY_PLAYGROUND.build && !playground)) {
+      throw new NodeError("This Rholo build predates genesis-bound HTTP deploy signing. Upgrade the node before sending.");
+    }
+    const pinned = release?.genesisBlockHash ?? (playground ? LEGACY_PLAYGROUND.genesis : this.expectedGenesis);
+    if (!pinned || !/^[a-f0-9]{64}$/i.test(pinned)) {
+      throw new NodeError("This network has no accepted genesis for signing. Check the network in setup before sending.");
+    }
+    if ((release && (status.networkId !== release.networkId || shardId !== release.shardId)) ||
+        (this.expectedGenesis && this.expectedGenesis.toLowerCase() !== pinned.toLowerCase())) {
+      throw new NodeError("This node serves a different chain from the one selected. Check the network before sending.");
+    }
+    const topology = await this.request("/api/v1/shards") as {
+      primaryShard?: string; shards?: { shardId?: string; genesisHash?: string }[];
+    };
+    const shard = topology.shards?.find((row) => row.shardId === shardId);
+    // Older builds omit the field. The block-zero range belongs only to the primary shard.
+    const observed = shard?.genesisHash ?? (
+      shard && topology.primaryShard === shardId ? await this.genesis() : null
+    );
+    if (typeof observed !== "string" || observed.toLowerCase() !== pinned.toLowerCase()) {
+      throw new NodeError("The node did not report the expected genesis for this shard. Check the network before sending.");
+    }
+    return { genesisHash: pinned, legacy: playground && shard?.genesisHash == null };
   }
 
   /** Forget the cached tip — after a write, so the next read sees it. */
@@ -207,6 +246,7 @@ export class RNode {
     // shard is a deploy the node throws away.
     const shardId = st.shardId;
     if (!shardId) throw new NodeError("the node did not report its shardId; the deploy would be refused");
+    const identity = await this.deployIdentity(st, shardId);
     // The node pre-charges phloLimit × phloPrice, and a deploy it cannot charge
     // fails with no useful reason ("deploy error message not available…").
     // Check first and say what is actually wrong.
@@ -221,7 +261,9 @@ export class RNode {
       validAfterBlockNumber: Math.max(0, (st.latestBlockNumber ?? 0) - 1),
       shardId,
     };
-    const { deployer, signature } = signDeployData(data, key);
+    const { deployer, signature } = identity.legacy
+      ? signLegacyDeployData(data, key)
+      : signDeployData(data, key, identity.genesisHash);
     beforeSend?.(signature); // before the POST, so a reply lost on the way back still leaves the signature behind
     let reply: unknown;
     try {

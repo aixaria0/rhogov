@@ -1,6 +1,7 @@
 // Inviting someone into a council by picking them from a list (#90): people the
 // community knows but the council doesn't are offered; council members are not.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("a facilitator invites a newcomer by picking them from a list", async ({ browser }) => {

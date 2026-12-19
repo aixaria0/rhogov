@@ -1,6 +1,7 @@
 // When the chain can't be read, or an invite is broken: say what and where, and
 // always offer a way out (#15, #16).
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { parseInvite } from "../../src/state";
 import { APP, KEYS, NODE, onboard, open, person, startCommunity } from "./helpers";
 import { seed } from "./helpers-audit";

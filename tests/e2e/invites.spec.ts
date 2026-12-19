@@ -1,6 +1,7 @@
 // Invites (#10, #30): the invite answers the network and the community, and a
 // network you never chose is called out before you go on.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { APP, KEYS, onboard, person, settle, startCommunity } from "./helpers";
 
 const forge = (invite: string, node: string) => {

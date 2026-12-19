@@ -1,6 +1,7 @@
 // Voter rolls follow group membership (#6): a member who joins before anyone votes is
 // added when the opener next looks at the vote; after the first ballot it takes a press.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("the roll follows the group until the first ballot", async ({ browser }) => {

@@ -1,7 +1,8 @@
 // People you know from one community can be chosen by name in another
 // (same network): Bob is in "Colab" in one community; Alice invites him by
 // name into "Users" in her second community.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { generateKey, revAddressOf } from "../../src/chain/keys";
 import { RNode } from "../../src/chain/node";
 import { NODE, onboard, open, person, settle, startCommunity } from "./helpers";
