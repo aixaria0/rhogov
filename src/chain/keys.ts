@@ -1,8 +1,8 @@
 // keys.ts — secp256k1 identity, REV address, and deploy signing.
 //
 // Ported from quantum-os packages/browser/src/rholang.ts, which is verified
-// against rnode: the signature is DER secp256k1 over blake2b256 of the
-// DeployDataProto protobuf, and the REV address is derived exactly as
+// against rnode: the signature is DER secp256k1 over a Blake2b-256 digest of the genesis-bound
+// DeployDataProto preimage, and the REV address is derived exactly as
 // rholo's rholang/src/util/rev_address.rs derives it — so the address
 // shown is the address charged.
 
@@ -103,8 +103,28 @@ export function encodeDeployData(d: DeployData): Uint8Array {
   ]);
 }
 
-export function signDeployData(d: DeployData, secretHex: string): { deployer: string; signature: string } {
-  const digest = blake2b(encodeDeployData(d), { dkLen: 32 });
+const DEPLOY_SIGNATURE_TAG = new TextEncoder().encode("rchain-deploy-signature-v1");
+
+export function signDeployData(d: DeployData, secretHex: string, genesisHash: string): { deployer: string; signature: string } {
+  if (!/^[a-f0-9]{64}$/i.test(genesisHash)) throw new Error("Deploy signing requires a 32-byte genesis hash.");
+  const tag = DEPLOY_SIGNATURE_TAG;
+  const proto = encodeDeployData(d);
+  const bytes = new Uint8Array(2 + tag.length + 1 + 32 + proto.length);
+  new DataView(bytes.buffer).setUint16(0, tag.length);
+  bytes.set(tag, 2);
+  bytes[2 + tag.length] = 1; // DeployDomain::Chain
+  bytes.set(unhex(genesisHash), 3 + tag.length);
+  bytes.set(proto, 35 + tag.length);
+  return signDeployPreimage(bytes, secretHex);
+}
+
+/** Compatibility with the pinned playground build from before genesis-bound deploys. */
+export function signLegacyDeployData(d: DeployData, secretHex: string): { deployer: string; signature: string } {
+  return signDeployPreimage(encodeDeployData(d), secretHex);
+}
+
+function signDeployPreimage(bytes: Uint8Array, secretHex: string): { deployer: string; signature: string } {
+  const digest = blake2b(bytes, { dkLen: 32 });
   const sig = secp256k1.sign(digest, unhex(secretHex), { prehash: false, format: "der" });
   return { deployer: publicKeyOf(secretHex), signature: hex(sig) };
 }

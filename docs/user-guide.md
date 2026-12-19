@@ -434,6 +434,38 @@ the councils under it and any not yet created as a definition file another
 community can load. The format is described in
 [RhoGov process orchestration](process-orchestration.md#the-council-component-deciding-how-we-decide).
 
+### Voluntary collective intelligence charter
+
+The **Principle of Voluntary Collective Intelligence** protects each member's
+control over participation, delegation, dissent, forking and exit. It appears in
+the template preview and on the council page. New councils loaded from a
+definition, including deferred sub-councils, record the versioned charter. A
+version-1 file without a charter receives the default on load. Export includes
+the charter. Existing councils without a stored charter show the principle as
+RhoGov's design commitment.
+
+A Council decision ratifies a record or a voluntary allocation. Only the
+member's explicit and revocable opt-in can create a commitment to act. Leaving a
+stakeholder group, declining an invitation and withdrawing delegation carry no
+governance penalty under the charter. Current exit controls and their limits
+are listed below. [Charter proposal](https://github.com/rhovision-org/rhogov/issues/132) · [Quantum OS companion](https://github.com/rhovision-org/quantum-os/issues/366)
+
+| Phase | Safeguard | Status and current behavior | Follow-up |
+|---|---|---|---|
+| Before and during voting | Scoped, revocable delegation | **Implemented.** Each stakeholder group has its own standing and issue-specific delegations. A direct vote overrides delegation. Cycles without a direct vote abstain. [Group controls](../src/ui/groups.tsx) · [Group contract](../src/chain/rgov-core.js) | |
+| Estimate and deliberate | Blind ideation | **Open.** Estimates and arguments are visible as they arrive. A sealed first round needs commit and reveal boundaries. [Council UI](../src/ui/council.tsx) | [#133](https://github.com/rhovision-org/rhogov/issues/133) |
+| Deliberate and record | Preserved dissent and forkable outcomes | **Partial.** The record links to the public deliberation and displays objections to the chosen option. A stakeholder-authored minority outcome needs its own durable reference. [Council UI](../src/ui/council.tsx) | [#123](https://github.com/rhovision-org/rhogov/issues/123) |
+| Record and follow up | Explicit opt-in commitments | **Partial.** The charter and record form make follow-up voluntary. Action items are record text. A member-signed commitment and revocation path are open. [Council UI](../src/ui/council.tsx) | [#135](https://github.com/rhovision-org/rhogov/issues/135) |
+| Decide | Consent with reasoned objections | **Open.** Council decisions use an approval ballot and trust-weighted phase gates. A specific consent instrument needs objection handling. [Phase gates](../src/chain/gates.ts) | [#136](https://github.com/rhovision-org/rhogov/issues/136) |
+| Join or exit | Voluntary membership and withdrawal | **Partial.** Joining is the invitee's action. They may decline by leaving the invitation unused. Group/4 lets an admin withdraw an invitation and protects the last admin while other members remain. Members can revoke their delegation. [Inbox](../src/ui/inbox.tsx) · [Group contract](../src/chain/rgov-core.js) | [#134](https://github.com/rhovision-org/rhogov/issues/134) |
+| Deliberate and decide | Liquid trust and epistemic tagging | **Partial.** Each chamber uses its own trust weights. Evidence tagging is tracked in the companion room work. [Council tallies](../src/chain/gov.ts) | [quantum-os#370](https://github.com/rhovision-org/quantum-os/issues/370) |
+| Any phase with agent assistance | Human-sponsored capability bounds | **Open.** Agent assistance has to respect the same charter when a room hands an outcome to a Council. Scoped agent grant enforcement is tracked in the room layer. | [quantum-os#373](https://github.com/rhovision-org/quantum-os/issues/373) |
+
+QLF C34–C39 supply results in their respective models about repertoire,
+subsidiarity, revocation, replicated evidence, synthesis and dissent. The
+social readings are conjectures. The Council charter is a governance design
+commitment. [QLF social principles and Lean links](https://github.com/rhovision-org/quantum-logical-framework/blob/71d38a87a3ffa881eccc56f17c17d8d79d7f4c15/Social_Principles.md)
+
 ### Joining
 
 On the **Stakeholder groups** tab, tick every group that describes you and press
@@ -515,7 +547,9 @@ the current phase is waiting for:
    trust gate is met and the decision is ready to record.
 4. **Record & follow up**: the facilitator records the **decision of record**:
    the outcome, the reasoning, and the **action items** (who does what, by
-   when). Points made against the chosen option are kept as **recorded dissent**.
+   when, if they explicitly volunteer). Points made against the chosen option
+   are kept as **recorded dissent**. A recorded action item does not grant
+   anyone permission to act for the member.
 
 Gates are checked by every browser against the same public data, and nothing is
 written when one is met: if support falls below the gate before the decision is
@@ -683,7 +717,7 @@ chose; there's no rhogov server, database or account.
 
 | What you see | What to do |
 |---|---|
-| **"Couldn't read the chain for …"** | The card says which community and network. If the network **isn't answering**, press **Retry**, or **Change network address** if it moved (rhogov checks the community's contracts answer at the new address before switching). If the network answers but the **contracts don't** (a test network that was reset loses everything), **Forget** it or **Join or start another community**. When the network was restarted from a new genesis, rhogov usually says so first: see [More than one network, and a network that is reset](#more-than-one-network-and-a-network-that-is-reset). Your other communities are one click away on the same card. |
+| **"Couldn't read the chain for …"** | The card says which community and network. If the network **isn't answering**, press **Retry**, or **Change network address** if it moved (rhogov checks the community's contracts answer at the new address before switching). If the network answers but is **refusing reads because it is at capacity or under resource pressure**, rhogov retries the read twice with a short delay; if it is still busy, wait a moment and press **Retry**; the contracts are not gone, and the card does not offer **Change network address** or **Forget** while the node is in that state. If the network answers but the **contracts don't** (a test network that was reset loses everything), **Forget** it or **Join or start another community**. When the network was restarted from a new genesis, rhogov usually says so first: see [More than one network, and a network that is reset](#more-than-one-network-and-a-network-that-is-reset). Your other communities are one click away on the same card. |
 | **"This invite link is damaged"** | Part of the link was lost, usually cut off or wrapped when pasted. Ask for a fresh link sent as one unbroken line. The page also lets you enter the community's contract addresses by hand, or start your own. |
 | **"Can't reach it"** when choosing a network | Check the address. A local node needs `--api-host`. A page opened over `https://` can only reach `http://` nodes on your own computer. |
 | **"Waiting for a block…"** for a long time | A card in the middle of the screen shows each action in progress, with how long it has waited; you can keep using the app meanwhile. The network is busy or idle. It usually finishes within a minute; rhogov keeps checking for up to 15. **Don't repeat the action while it waits**: it could happen twice (pressing the same button again just points you at the card). |

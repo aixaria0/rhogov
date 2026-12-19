@@ -143,10 +143,9 @@ npm run test:chain       # the Gov API against a live node
 
 ### A node for chain and e2e tests
 
-- **Local node.** Use quantum-os's localnet. Clone quantum-os beside this repo, then run
-  `cd ../quantum-os/scripts/localnet && bash run-node.sh`. It needs `bin/rnode` built from
-  rholo `dev` @ `bc80abb` or later. It serves `http://127.0.0.1:40403`, the default
-  `RHOGOV_NODE`.
+- **Local node.** Follow the pinned Quantum OS checkout and `run-node.sh --rhogov`
+  steps in the README. This is the nightly D-1 HTTP fixture and serves
+  `http://127.0.0.1:40403`, the default node for both suites.
   - Run it in the background; it is long-lived.
   - The test keys (Alice/Bob/Carol/Dave in `tests/e2e/helpers.ts`) are funded at genesis.
 - **Playground.** Set `RHOGOV_NODE=https://playground.rhobot.net`. The same test keys are

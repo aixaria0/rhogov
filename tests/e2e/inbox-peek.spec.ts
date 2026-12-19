@@ -1,5 +1,6 @@
 // Reading the inbox without collecting it (#2): the messages show, and stay on chain.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 test("messages can be read on chain without collecting them", async ({ browser }) => {
