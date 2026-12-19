@@ -5,6 +5,8 @@ on:
       - 'src/chain/council-consent*'
       - 'src/chain/rgov-core.js'
       - 'src/chain/gov.ts'
+      - 'src/chain/community-install.ts'
+      - 'tests/community-install.test.ts'
       - 'tests/council-sealed-chain.ts'
       - '.github/workflows/council-consent.yml'
 jobs:

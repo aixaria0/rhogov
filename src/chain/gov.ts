@@ -17,6 +17,7 @@ import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-co
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
 import { RNode, type RhoValue, type Tick } from "./node";
+import { installCommunity, type InstallJournal, type InstalledCommunity } from "./community-install";
 
 export const q = (s: string) => JSON.stringify(String(s));
 
@@ -881,38 +882,20 @@ export class Gov {
 
   // --- installation ----------------------------------------------------------
 
-  /**
-   * Deploy fresh Inbox, Group and Issue contracts — in ONE deploy, so a
-   * community is installed all-or-nothing, with one signature and one block.
-   * Each install program is self-contained and reports
-   * ["installed", <name>, <uri>, <owner>] on deployId; the three run in parallel.
-   */
-  /**
-   * Install the three contracts in one deploy. `resume` is the signature of an
-   * earlier install that never confirmed: it is looked for instead of
-   * installing a second set. `onSubmitted` gets a new install's signature as
-   * soon as it exists, so the caller can remember it.
-   */
-  static async install(nodeUrl: string, key: string, onTick?: (s: string) => void,
-    opts: { resume?: string; onSubmitted?: (sig: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
+  static async install(nodeUrl: string, key: string, onTick?: Tick,
+    opts: { resume?: string; journal?: InstallJournal; save?: (journal: InstallJournal) => void; genesis?: string } = {}): Promise<InstalledCommunity> {
     const node = new RNode(nodeUrl, opts.genesis);
-    const term = forDeploy([core.installInboxProgram(), core.installCouncilGroupProgram(), core.installCouncilIssueProgram()].join("\n|\n"));
-    onTick?.(opts.resume ? "Looking for the community you started earlier…" : "installing Inbox, Group and Issue…");
-    if (!opts.resume) await gate(term, onTick);
-    // Measured: each install uses ~390k phlo, so three fit in 2M with room to spare.
-    const v = opts.resume
-      ? await node.outcome(opts.resume, { onTick })
-      : await node.deploy(term, key, { phloLimit: 2_000_000, onTick, onSubmitted: opts.onSubmitted });
-    const out: Record<string, string> = {};
-    const visit = (x: RhoValue): void => {
-      if (!Array.isArray(x)) return;
-      if (x[0] === "installed" && typeof x[1] === "string" && typeof x[2] === "string") out[x[1].toLowerCase()] = x[2];
-      else x.forEach(visit);
-    };
-    v.forEach(visit);
-    const missing = ["inbox", "group", "issue"].filter((k) => !/^rho:id:/.test(out[k] ?? ""));
-    if (missing.length) throw new GovError(`The install deploy landed but did not report ${missing.join(", ")}: ${JSON.stringify(v).slice(0, 200)}`);
-    return out as { inbox: string; group: string; issue: string };
+    if (opts.journal && !opts.save) throw new GovError("An install journal requires durable storage.");
+    return installCommunity(node, key, onTick, {
+      resume: opts.resume,
+      journal: opts.journal,
+      save: opts.save,
+      gate,
+      terms: [
+        forDeploy([core.installInboxProgram(), core.installCouncilGroupProgram()].join("\n|\n")),
+        forDeploy(core.installCouncilIssueProgram()),
+      ],
+    });
   }
 }
 

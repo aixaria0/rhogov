@@ -238,12 +238,14 @@ export const active = computed<Community | null>(() =>
   usable.value.find((c) => communityKey(c) === activeId.value) ?? usable.value[0] ?? null);
 export const gov = computed<Gov | null>(() => (active.value ? new Gov(active.value, () => secretKey.value) : null));
 
-export function addCommunity(c: Community) {
+export function addCommunity(c: Community, opts: { requireStorage?: boolean } = {}) {
   const g = liveGenesis.value[nodeBase(c.node)];
   if (!c.chain && g) c = { ...c, chain: g };
   const rest = communities.value.filter((x) => communityKey(x) !== communityKey(c));
-  communities.value = [...rest, c];
-  save(LS.communities, communities.value);
+  const next = [...rest, c];
+  if (opts.requireStorage) localStorage.setItem(LS.communities, JSON.stringify(next));
+  communities.value = next;
+  if (!opts.requireStorage) save(LS.communities, next);
   setActive(communityKey(c));
 }
 export function removeCommunity(c: Community) {

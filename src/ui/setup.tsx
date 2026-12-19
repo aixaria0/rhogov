@@ -3,10 +3,11 @@ import { GUIDE } from "./help";
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { Gov } from "../chain/gov";
+import { validInstallJournal, type InstallJournal } from "../chain/community-install";
 import { generateKey, isValidKey, revAddressOf } from "../chain/keys";
 import { decryptKeystore, looksLikeKeystore } from "../chain/keystore";
 import { nameError } from "../chain/people";
-import { RNode, StillUnknown, type NodeStatus } from "../chain/node";
+import { RNode, type NodeStatus } from "../chain/node";
 import {
   NETWORKS, R_WALLET, acceptChain, active, addCommunity, chainIdOf, communities, displayName, earlier, nodeBase, knownGenesis, keyName, myAddr, parseInvite, secretKey, setKey,
   setSetupNode, setupNode,
@@ -221,40 +222,52 @@ export function CommunityForm({ node }: { node: string }) {
   const [bal, setBal] = useState<number | null | undefined>(undefined);
   const invite = parseInvite(link);
   const join = () => { if (invite) { addCommunity(invite); go("/"); } };
-  // An install that was sent but never confirmed (a stalled network, a closed
-  // tab): remembered, so pressing Start again looks for it rather than paying
-  // for a second set of contracts.
-  const pendingKey = pendingInstallKey(node, myAddr.value);
-  const [pending, setPending] = useState<{ sig: string; name: string } | null>(() => { try { return readPendingInstall(node, myAddr.value) as { sig: string; name: string } | null; } catch { return null; } });
-  const remember = (p: { sig: string; name: string } | null) => {
-    setPending(p);
-    try {
-      localStorage.removeItem(legacyPendingKey(node, myAddr.value));
-      if (p) localStorage.setItem(pendingKey, JSON.stringify(p)); else localStorage.removeItem(pendingKey);
-    } catch { /* storage refused */ }
+  type Pending = { name: string; sig: string } | { name: string; journal: InstallJournal };
+  const read = (addr: string | null): Pending | null => {
+    const value = readPendingInstall(node, addr) as Pending | null;
+    if (value === null) return value;
+    if (typeof value.name !== "string" ||
+      !("journal" in value ? validInstallJournal(value.journal) : typeof value.sig === "string" && /^[a-f0-9]+$/i.test(value.sig))) {
+      throw new Error("Saved install progress is unreadable. No new install was sent.");
+    }
+    return value;
   };
+  const pendingKey = pendingInstallKey(node, myAddr.value);
+  const [pending, setPending] = useState<Pending | null>(() => { try { return read(myAddr.value); } catch { return null; } });
+  useEffect(() => { try { setPending(read(myAddr.value)); } catch { setPending(null); } }, [pendingKey]);
   const start = async () => {
     const key = secretKey.value;
-    const cname = (pending?.name ?? name).trim();
-    if (!key || !cname) return;
+    const addr = myAddr.value;
+    const genesis = knownGenesis.value[nodeBase(node)];
+    if (!key || !addr || busy) return;
     setBusy(true);
-    let unknown = false;
-    const uris = await act("Starting your community", async (t) => {
-      try {
-        return await Gov.install(node, key, t, {
-          resume: pending?.sig,
-          genesis: knownGenesis.value[nodeBase(node)],
-          onSubmitted: (sig) => remember({ sig, name: cname }),
+    const result = await act("Starting your community", async (t) => {
+      if (!navigator.locks) throw new Error("This browser cannot safely coordinate a community install across tabs.");
+      return navigator.locks.request(pendingKey, { ifAvailable: true }, async lock => {
+        if (!lock) throw new Error("An install is already running in another tab.");
+        const recorded = read(addr);
+        const cname = (recorded?.name ?? name).trim();
+        if (!cname) throw new Error("Type a name for the community first.");
+        const uris = await Gov.install(node, key, t, {
+          resume: recorded && "sig" in recorded ? recorded.sig : undefined,
+          journal: recorded && "journal" in recorded ? recorded.journal : undefined,
+          save: journal => {
+            const next = { name: cname, journal };
+            localStorage.setItem(pendingKey, JSON.stringify(next));
+            setPending(next);
+          },
+          genesis,
         });
-      } catch (e) {
-        // Still unknown: keep remembering it. Definitely not carried, or failed: forget it.
-        if (e instanceof StillUnknown) unknown = true; else remember(null);
-        throw e;
-      }
-    }, { risk: "irreversible", key: `install:${node}:${myAddr.value}`, done: "Three contracts installed: Inbox, Group, Issue.", receipt: false });
+        // Clear the journal only after the completed community is actually saved.
+        addCommunity({ name: cname, node, ...(genesis ? { chain: genesis } : {}), ...uris }, { requireStorage: true });
+        localStorage.removeItem(legacyPendingKey(node, addr));
+        localStorage.removeItem(pendingKey);
+        setPending(null);
+        return true;
+      });
+    }, { risk: "irreversible", key: `install:${node}:${addr}`, done: "Three contracts installed: Inbox, Group, Issue.", receipt: false });
     setBusy(false);
-    if (uris) { remember(null); addCommunity({ name: cname, node, ...uris }); go("/groups"); }
-    else if (!unknown) remember(null);
+    if (result) go("/groups");
   };
   // The button below is disabled for four different reasons and used to say none of them: a
   // person who typed a name with REV in hand saw a dead button and had to guess. Name the
@@ -285,21 +298,20 @@ export function CommunityForm({ node }: { node: string }) {
         <>
           {pending && (
             <div class="callout warn small stack">
-              <span>You started <b>{pending.name}</b> earlier and it hasn't confirmed yet. <b>Look for “{pending.name}”</b> checks whether it was carried, instead of installing another (which would cost again).</span>
-              <span><button class="ghost small" onClick={() => { if (confirm(`Forget "${pending.name}" and install a new community? If the earlier one is carried later, you'll have paid for both.`)) remember(null); }}>Forget it and start fresh</button></span>
+              <span>You started <b>{pending.name}</b> earlier. Continue to check its saved signatures and resume only the unfinished step.</span>
             </div>
           )}
           <label class="field">Community name
             <input value={name} placeholder="e.g. RChain Cooperative" onInput={(e) => setName((e.target as HTMLInputElement).value)} />
           </label>
-          <p class="muted small">This deploys three governance contracts — Inbox, Group and Issue — on <span class="mono">{node}</span>, signed by your key. It takes one block and about 0.02 REV. Anyone you invite uses the same contracts.</p>
+          <p class="muted small">This deploys three governance contracts — Inbox, Group and Issue — on <span class="mono">{node}</span>, signed by your key. Inbox and Group are installed first, then Issue. Each step needs its own signature and fee; the community is ready only after both confirm. Anyone you invite uses the same contracts.</p>
           <Info title="What gets installed, and where">
             The contracts are quantum-os's <b>rgov-core</b>. They store facts only — members, delegations, trust ratings, censures, ballots — and every write can only change the signer's own row, because your identity is derived on chain from your key. Trust levels, censure, vote weights and the tally are computed by the node's built-in <span class="mono">rho:gov:*</span> functions, so nobody (including you, the installer) controls the outcome. As installer you have no power inside any group.
           </Info>
           {myAddr.value && <div class="small">Your balance: <Balance node={node} addr={myAddr.value} onBalance={setBal} /></div>}
           {bal !== undefined && bal !== null && bal < INSTALL_NEEDS && <div class="callout warn small">Starting a community needs about {(INSTALL_NEEDS / 1e8).toFixed(2)} REV to cover the install's fee. Get test REV first, and wait a few seconds for it to arrive.</div>}
           {blocked && <p class="small muted">{blocked}</p>}
-          <div><button class="primary" disabled={!!blocked} onClick={start}>{busy ? <><Spinner /> {pending ? "Looking…" : "Installing…"}</> : pending ? `Look for “${pending.name}”` : "Start community"}</button></div>
+          <div><button class="primary" disabled={!!blocked} onClick={start}>{busy ? <><Spinner /> {pending ? "Looking…" : "Installing…"}</> : pending ? `Continue “${pending.name}”` : "Start community"}</button></div>
         </>
       )}
     </div>
