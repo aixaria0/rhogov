@@ -8,7 +8,7 @@ import {
 } from "../chain/council";
 import { phaseOf } from "../chain/gates";
 import {
-  type Built, type CouncilSpec, type Definition, type Placement, RHOLO_TEMPLATE, checkDefinition, councilIdOf, definitionIssueId,
+  type Built, type CouncilCharter, type CouncilSpec, type Definition, type Placement, RHOLO_TEMPLATE, VOLUNTARY_CHARTER, checkDefinition, councilIdOf, definitionIssueId,
   exportDefinition, groupCalls, issueCalls, laterUnder, readPlacement, sourceOf,
 } from "../chain/definition";
 import { Gov, type Group, type Issue, asksId, isMemberOf, isPending, makeId, pendingOf, q, qList, qSet } from "../chain/gov";
@@ -17,6 +17,9 @@ import { ApproveModal, DeclineInvitation, DelegateModal, learnFrom, useV4 } from
 import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, usePeopleFilter } from "./kit";
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
+import { WikiImport, WikiIssuePanel } from "./fedwiki";
+import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
+import type { WikiIssueDocument } from "../fedwiki";
 import { SealedCouncilControls } from "./sealed-council";
 import { argumentTiming } from "../chain/council-consent";
 import { CouncilConsentPanel } from "./council-consent";
@@ -33,6 +36,7 @@ interface CouncilData extends Council {
   participants: string[];
   /** Where it sits in a structure loaded from a definition; null for a council made with the New council form. */
   placement: Placement | null;
+  charter?: CouncilCharter;
   /** Every council in the community as it stands, for sub-councils and export. */
   built: (Built & { placement: Placement | null })[];
 }
@@ -57,13 +61,16 @@ async function loadCouncil(cid: string): Promise<CouncilData | null> {
   if (!c) return null;
   const issues = await G.issues(cid);
   const built = await Promise.all(all.map(async (x) => builtOf(x, x.group.id === cid ? issues : await G.issues(x.group.id).catch(() => [] as Issue[]))));
+  const placement = built.find((b) => b.cid === cid)!.placement;
+  const source = built.find((b) => b.cid === placement?.source)?.placement?.def;
   const participants = [...new Set([...c.group.members, ...c.chambers.flatMap((ch) => ch.members)].map((m) => m.addr))];
   return {
     ...c,
     weights: issues.find((i) => i.id === weightsIssueId(cid)) ?? null,
     decisions: issues.filter((i) => !isAuxIssue(i.id)).reverse(),
     participants,
-    placement: built.find((b) => b.cid === cid)!.placement,
+    placement,
+    charter: placement?.charter ?? source?.charter,
     built,
   };
 }
@@ -127,6 +134,17 @@ function parseDefinition(text: string, existing: Set<string>): { def?: Definitio
   try { return checkDefinition(JSON.parse(text), existing); } catch (e) { return { errors: [`This isn't valid JSON: ${(e as Error).message}`] }; }
 }
 
+function CharterCard({ charter, note }: { charter: CouncilCharter; note?: string }) {
+  return (
+    <aside class="callout small" aria-label="Council charter">
+      <b>Principle of Voluntary Collective Intelligence</b> <span class="muted">· Charter v{charter.version}</span>
+      <p>{charter.clause}</p>
+      <p>{charter.outcomeRule}</p>
+      {note && <p class="muted">{note}</p>}
+    </aside>
+  );
+}
+
 /**
  * Create the councils in `now` from a definition: one deploy for all their
  * groups, one for their voting-power estimates and definition records.
@@ -172,6 +190,7 @@ function LoadDefinitionModal({ existing, onClose }: { existing: Set<string>; onC
         )}
         {def && (
           <div class="card soft small">
+            <CharterCard charter={def.charter ?? VOLUNTARY_CHARTER} />
             <b>Creates now</b>
             <ul>{now.map((c) => <li>{c.name}{c.parent ? <>, under {nameOfSlug(c.parent)}</> : ""}: {c.chambers.map((ch) => ch.name + (ch.policy === "invite" ? " (invite only)" : "")).join(", ")}</li>)}</ul>
             {later.length > 0 && <><b>Later, when first needed</b><ul>{later.map((c) => <li>{c.name}, under {nameOfSlug(c.parent)}: {c.chambers.map((ch) => ch.name).join(", ")}</li>)}</ul></>}
@@ -246,7 +265,7 @@ function NewCouncilModal({ onClose }: { onClose: () => void }) {
     ];
     const made = await act(`Creating ${name.trim()} and ${chambers.length} stakeholder groups`, (t) => G.batch("group", calls, t), { risk: "consequential", key: `createCouncil:${cid}`, done: "Council and stakeholder groups created." });
     if (!made) return;
-    // The charter: the council's purpose, as the title of its voting-power estimate.
+    // The council's purpose is the title of its voting-power estimate.
     const opened = await act("Opening the voting-power estimate", (t) => G.openIssue(weightsIssueId(cid), cid, purpose.trim(), "estimate", chambers.map((c) => chamberId(cid, c.slug)), [me], t), { risk: "consequential", key: `openWeights:${cid}` });
     if (opened) go(cHref(cid));
   };
@@ -308,6 +327,8 @@ export function CouncilScreen({ cid, tab = "decisions", sub }: { cid: string; ta
             <span>Facilitated by {nameOf(facilitator)}</span>
             <span>· {d.participants.length} participants in {d.chambers.length} stakeholder groups</span>
           </div>
+          <CharterCard charter={d.charter ?? VOLUNTARY_CHARTER}
+            note={d.charter ? undefined : "RhoGov design commitment. This page has no stored template charter."} />
           {me === facilitator && (newcomers.length > 0 || asking.length > 0) && <WaitingPanel d={d} issues={d.weights ? [d.weights] : []} what="the voting-power estimates" />}
           {me !== facilitator && asking.length > 0 && <WaitingPanel d={d} issues={[]} what="" />}
           {approved.length > 0 && <JoinApproved d={d} chambers={approved} />}
@@ -635,17 +656,21 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
   const [title, setTitle] = useState("");
   const [context, setContext] = useState("");
   const [opts, setOpts] = useState<string[]>(["", ""]);
+  const [wiki, setWiki] = useState<ImportedWiki | null>(null);
+  const [wikiBusy, setWikiBusy] = useState(false);
   const clean = [...new Set(opts.map((o) => o.trim()).filter(Boolean))];
-  const ok = title.trim() && clean.length >= 2;
+  const ok = !wikiBusy && title.trim() && clean.length >= 2;
   const create = async () => {
     const iid = makeId(title);
     onClose();
     const roll = d.participants;
-    // One deploy, two issues: the decision itself and its deliberation board.
+    if (wiki) saveWikiSnapshot(wiki);
+    // The decision and deliberation board, plus an optional compact wiki reference.
     const r = await act(`Preparing “${title.trim()}”`, (t) => G.batch("issue", [
       ["open", [q(iid), q(d.group.id), q(title.trim()), q("approval"), qList(clean), qSet(roll)]],
       ["open", [q(argsIssueId(iid)), q(d.group.id), q(context.trim() || title.trim()), q("args"), "[]", qSet(roll)]],
       ["propose", [q(iid), `{"phase": "deliberate"}`]],
+      ...(wiki ? [wikiOpenCall(iid, d.group.id, wiki.document)] : []),
     ], t), { risk: "consequential", key: `prepare:${iid}`, done: "Deliberation is open." });
     if (r) go(cHref(d.group.id, "d", iid));
   };
@@ -659,6 +684,7 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
           <span class="hint">What's the problem, what does success look like, what do people need to know?</span>
           <textarea rows={4} value={context} onInput={(e) => setContext((e.target as HTMLTextAreaElement).value)} />
         </label>
+        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc) { setTitle(old => wikiProposalDefaults(old, [], doc.page).title); setOpts(old => wikiProposalDefaults("", old, doc.page).options); } }} />
         <div class="field"><b>Options</b>
           {opts.map((o, k) => (
             <div class="row">
@@ -679,14 +705,14 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
 function DecisionScreen({ d, iid }: { d: CouncilData; iid: string }) {
   const G = gov.value!;
   const a = useAsync(async () => {
-    const [i, args] = await Promise.all([G.issue(iid), G.issue(argsIssueId(iid))]);
+    const [i, args, side] = await Promise.all([G.issue(iid), G.issue(argsIssueId(iid)), G.issue(wikiIssueId(iid)).catch(() => null)]);
     if (!i) return null;
     const results: ChamberResult[] = await Promise.all(d.chambers.map(async (ch) => {
       const b = chamberBallots(ch, i.ballots);
       const outcome = Object.keys(b).length ? await G.chamberOutcome(ch.id, iid, b).catch(() => null) : null;
       return { chamber: ch, outcome, share: approvalShare(i.options, outcome), ballots: Object.keys(b).length, members: ch.members.length, votes: approvals(i.options, b) };
     }));
-    return { i, args, results };
+    return { i, args, results, wiki: readWikiAttachment(i, side) };
   }, [G.c.issue, iid, d.group.id]);
   return (
     <Loading a={a}>{() => {
@@ -696,7 +722,7 @@ function DecisionScreen({ d, iid }: { d: CouncilData; iid: string }) {
   );
 }
 
-function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Issue | null; results: ChamberResult[] }) {
+function Decision({ d, i, args, results, wiki }: { d: CouncilData; i: Issue; args: Issue | null; results: ChamberResult[]; wiki: WikiIssueDocument | null }) {
   const G = gov.value!;
   const me = myAddr.value;
   const rec = recordOf(i);
@@ -741,6 +767,7 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
       )}
 
       {args?.title && args.title !== i.title && <div class="card soft section"><b>Background</b><Markdown text={args.title} /></div>}
+      <WikiIssuePanel key={G.c.issue + ":" + i.id + ":" + (wiki?.contentHash ?? "")} issue={i} background={args?.title ?? ""} document={wiki} />
 
       {!i.consent && closed && <RecordView i={i} rec={rec} args={args} canCommit={!!me && d.participants.includes(me)} />}
 
@@ -925,7 +952,7 @@ function RecordModal({ i, total, onClose }: { i: Issue; total: ReturnType<typeof
     ], t), {
       risk: "irreversible",
       key: `record:${i.id}`,
-      confirm: `Record this decision and close both issues? It cannot be reopened: the decision of record is what the council is held to, and the deliberation closes with it.`,
+      confirm: "Record this outcome and close voting and deliberation? The record cannot be reopened. Any commitment to act requires the member's own revocable consent.",
       done: "Decision of record saved on chain.",
     });
   };
@@ -942,7 +969,7 @@ function RecordModal({ i, total, onClose }: { i: Issue; total: ReturnType<typeof
         </label>
         <label class="field">Rationale<span class="hint">Why this outcome; note any significant dissent.</span>
           <textarea rows={3} value={rationale} onInput={(e) => setRationale((e.target as HTMLTextAreaElement).value)} /></label>
-        <label class="field">Action items<span class="hint">One per line — who does what, by when.</span>
+        <label class="field">Action items<span class="hint">Record voluntary next steps, one per line. Each person must opt in separately and can withdraw.</span>
           <textarea rows={3} value={actions} onInput={(e) => setActions((e.target as HTMLTextAreaElement).value)} /></label>
         <p class="muted small">Closes voting and deliberation, and stores the record (with the scores) under your name on the decision.</p>
       </div>

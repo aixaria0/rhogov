@@ -16,12 +16,12 @@ on:
       target:
         description: "Which node to test against"
         type: choice
-        options: [both, localnet, localnet-lifecycle, playground]
+        options: [both, localnet, localnet-lifecycle, localnet-release, playground, playground-admission]
         default: both
 concurrency: { group: e2e, cancel-in-progress: false }
 jobs:
   localnet:
-    if: github.event_name == 'schedule' || inputs.target != 'playground'
+    if: github.event_name == 'schedule' || (inputs.target != 'playground' && inputs.target != 'playground-admission')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: rhovision-org/quantum-os
-          ref: 86277d2f2923c6e6dd67c7b0255a7f02e6e0db29
+          ref: c447a904a742ab6d77a5298fd4a7de97e077fbff
           path: quantum-os
           sparse-checkout: scripts/localnet
           persist-credentials: false
@@ -62,16 +62,60 @@ jobs:
           done
           cat rnode.log; exit 1
       - run: npm run build
-      - run: npm run test:chain -- --node http://127.0.0.1:40403
       - run: node --import tsx tests/council-sealed-chain.ts
+      - run: npm run test:chain -- --node http://127.0.0.1:40403
+        if: inputs.target != 'localnet-release'
       # Diagnose one transient failure without passing a flaky release gate.
       - name: Lifecycle and admission regressions (no retries)
         if: inputs.target == 'localnet-lifecycle'
         run: npm run test:e2e -- --retries=0 --fail-on-flaky-tests tests/e2e/explore-routing.spec.ts tests/e2e/context-ownership.spec.ts tests/e2e/failures.spec.ts tests/e2e/inbox-history.spec.ts tests/e2e/names.spec.ts
         env: { RHOGOV_NODE: "http://127.0.0.1:40403" }
       - run: npm run test:e2e -- --retries=1 --fail-on-flaky-tests
-        if: inputs.target != 'localnet-lifecycle'
+        if: inputs.target != 'localnet-lifecycle' && inputs.target != 'localnet-release'
         env: { RHOGOV_NODE: "http://127.0.0.1:40403" }
+      - name: Pinned browser release acceptance (no retries)
+        if: inputs.target == 'localnet-release'
+        env:
+          RHOGOV_NODE: http://127.0.0.1:40403
+          RHOGOV_APP_URL: http://127.0.0.1:41404/index.html
+        run: |
+          set -euo pipefail
+          export RHOGOV_RNODE_BINARY="$(bash quantum-os/scripts/localnet/build-rhogov-node.sh)"
+          export RHOGOV_RELEASE_CANDIDATE="$RUNNER_TEMP/release-candidate.json"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$("$RHOGOV_RNODE_BINARY" --version)" = 'rnode 0.1.0 (2f762a949f612030a23e837ea4627927fe0e5173)'
+          node_status="$(curl -fsS "$RHOGOV_NODE/api/v1/status")"
+          genesis="$(curl -fsS "$RHOGOV_NODE/api/blocks/0/0" | jq -er '.[] | select(.blockNumber == 0) | .blockHash')"
+          jq -n --arg frontendSourceSha "$GITHUB_SHA" \
+            --arg frontendSha256 "$(sha256sum dist/index.html | cut -d ' ' -f1)" \
+            --arg nodeSourceSha '2f762a949f612030a23e837ea4627927fe0e5173' \
+            --arg nodeBinarySha256 "$(sha256sum "$RHOGOV_RNODE_BINARY" | cut -d ' ' -f1)" \
+            --argjson status "$node_status" --arg genesisBlockHash "$genesis" \
+            '{frontendSourceSha:$frontendSourceSha,frontendSha256:$frontendSha256,nodeSourceSha:$nodeSourceSha,nodeBinarySha256:$nodeBinarySha256,networkId:$status.networkId,shardId:$status.shardId,genesisBlockHash:$genesisBlockHash}' > "$RHOGOV_RELEASE_CANDIDATE"
+          cat "$RHOGOV_RELEASE_CANDIDATE"
+          python3 -m http.server 41404 --bind 127.0.0.1 --directory dist > "$RUNNER_TEMP/release-http.log" 2>&1 &
+          http_pid=$!
+          trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS "$RHOGOV_APP_URL" -o /dev/null; then break; fi
+            kill -0 "$http_pid"
+            sleep 1
+          done
+          curl -fsS "$RHOGOV_APP_URL" -o /dev/null
+          npm run test:release-candidate
+          find test-results -name release-candidate-evidence.json -type f -print -exec cat {} \;
+          test "$(find test-results -name release-candidate-evidence.json -type f | wc -l)" -eq 1
+      - name: Preserve pinned release evidence
+        if: always() && inputs.target == 'localnet-release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinned-release-acceptance
+          path: |
+            ${{ runner.temp }}/release-candidate.json
+            test-results/**/release-candidate-evidence.json
+            ${{ runner.temp }}/release-http.log
+          if-no-files-found: error
+          retention-days: 14
       - if: failure()
         uses: actions/upload-artifact@v4
         with: { name: e2e-localnet, path: "test-results\nrnode.log", retention-days: 14 }
@@ -89,6 +133,11 @@ jobs:
       - run: npm run build
       # One run a night keeps the newcomer test inside the faucet's rate limit.
       - run: npm run test:e2e
+        if: inputs.target != 'playground-admission'
+        env: { RHOGOV_NODE: "https://playground.rhobot.net" }
+      - name: Explore admission browser regression (no retries)
+        if: inputs.target == 'playground-admission'
+        run: npm run test:e2e -- --retries=0 --fail-on-flaky-tests tests/e2e/explore-admission.spec.ts
         env: { RHOGOV_NODE: "https://playground.rhobot.net" }
       - if: failure()
         uses: actions/upload-artifact@v4

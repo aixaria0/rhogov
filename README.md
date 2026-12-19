@@ -40,7 +40,7 @@ no backend, no relay, no database and no account:
   genesis, rhogov says so, keeps your identity (or uses a new key there only, if you
   choose) and lists the old chain's communities apart, as from an earlier chain;
 - **reads** are `explore-deploy` against the newest block; **writes** are signed deploys whose
-  answers come back through `deploy-status`;
+  answers come back through `deploy-status` after the inclusion block finalizes;
 - an **invite link** carries only the node URL and the three contract addresses.
 - **updates**: the build also publishes `version.json` (the commit). An open page checks it
   every 5 minutes and when the tab comes back into view, and offers to reload when it
@@ -97,8 +97,8 @@ no backend, no relay, no database and no account:
   suggestions and recent errors, never your key.
 - **Review before signing.** An Account setting shows the exact rholang before each signature.
   Each action reviews its own term, so two at once can't answer for each other.
-- **Writes that may still land are remembered.** A signed action whose outcome is still
-  unknown is kept, by its signature, across a reload; the same action isn't started again
+- **Writes that may still land are remembered.** A signed action whose finality is still
+  unknown is kept with its signature and original genesis across a reload; the same action isn't started again
   until Account's **Check it** finds out what happened.
 
 ### Multi-stakeholder councils

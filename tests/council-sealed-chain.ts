@@ -17,9 +17,8 @@ const fixture = (name: string) => {
 };
 const aliceKey = fixture("alice"), bobKey = fixture("bob"), carolKey = fixture("carol");
 const a = revAddressOf(aliceKey), b = revAddressOf(bobKey), c = revAddressOf(carolKey);
-// D-1 nodes bind deploy signatures to the chain's genesis, so carry it into every write.
 const genesis = await new RNode(node).genesis();
-assert.ok(genesis, "The fixture node has no block-zero genesis.");
+assert.ok(genesis, "The disposable node did not report a genesis block");
 const refs = await Gov.install(node, aliceKey, undefined, { genesis });
 const community = { name: "Sealed Council fixtures", node, chain: genesis, ...refs };
 const alice = new Gov(community, () => aliceKey);
@@ -33,8 +32,8 @@ const estimate = JSON.stringify(["council-fixture.users=70", "council-fixture.bu
 const revealText = 'con|Option A|Preserve a "public point" and 10%';
 await alice.openIssue(weights, "council-fixture", "Weights", "estimate", ["council-fixture.users", "council-fixture.builders"], [a, b, c]);
 await alice.openIssue(args, "council-fixture", "Arguments", "args", [], [a, b, c]);
-await alice.sealedRound(weights, "start", [r, 12, 12]);
-await alice.sealedRound(args, "start", [r, 12, 12]);
+await alice.sealedRound(weights, "start", [r, 24, 24]);
+await alice.sealedRound(args, "start", [r, 24, 24]);
 await bob.sealedRound(weights, "commit", [sealedDigest(weights, r, b, n, estimate)]);
 await bob.sealedRound(args, "commit", [sealedDigest(args, r, b, n, revealText)]);
 await carol.sealedRound(args, "commit", [sealedDigest(args, r, c, n, "An unpublished point")]);
@@ -178,7 +177,7 @@ for (const client of [alice,bob,carol]) {
     const signedLimit = clientLimit;
     let out;
     try {
-      out = await original(term,key,{...opts,onSubmitted:sig=>{signature=sig;opts.onSubmitted?.(sig);}});
+      out = await original(term,key,{...opts,onSubmitted:(sig,genesis)=>{signature=sig;opts.onSubmitted?.(sig,genesis);}});
     } catch (error) {
       console.log("ISSUE_DEPLOY_FAILED", JSON.stringify({clientLimit,signedLimit,diagnostic:false,signature:signature ?? null,error:String(error)}));
       throw error;
