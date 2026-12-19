@@ -1,5 +1,6 @@
 // Tests the actual published upstream wiki server and browser client, not a mock.
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "../e2e/fixtures";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
