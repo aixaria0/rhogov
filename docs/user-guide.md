@@ -693,9 +693,33 @@ over all the same.
 - how many inbox messages someone has (not their contents, but see the note in
   [section 8](#8-inbox)).
 
-**Costs.** Every action is a small transaction paid in REV ("phlo" is the unit
-of work). Typical actions cost a tiny fraction of the test REV the playground's
-faucet gives you. Reading, browsing and seeing results are free.
+**Costs.** Writing to the chain uses a transaction paid in REV ("phlo" is
+the unit of work). Reading, browsing and seeing results do not require a
+transaction fee.
+
+**Balance needed before writing.** The node pre-charges the signed phlo
+limit multiplied by the network's phlo price. That is the balance needed
+up front, not necessarily the final execution fee. For councils using the combined policy/snapshot Issue/5 contract, single
+Issue writes (including ordinary arguments and consent) use a 3,000,000-phlo
+candidate limit. At one dust per phlo the upfront requirement is 0.03 REV.
+Policy-only or snapshot-only Issue/5 contracts retain their 2,000,000-phlo
+limit (0.02 REV at the same price); legacy consent writes retain 2M.
+Older non-consent Issue writes and ordinary Group/Inbox writes retain
+1,000,000 phlo. The required balance scales with network price. Batch
+operations and installation have separate limits.
+
+The combined candidate is based on [paired native evidence](https://github.com/rhovision-org/rhogov/actions/runs/49633626813):
+2M exhausted computation at the first objection after abstention; the
+independent 3M diagnostic completed 45 instrumented writes including
+expected contract refusals, with a maximum observed charged cost of
+1,389,159 phlo. A successful charged cost is not the minimum execution
+budget. The candidate still requires fresh client-budget qualification
+and review. It is not a worst-case resource bound or a participation rule.
+A refused or failed
+transaction may still cost REV. If the balance check refuses submission,
+add sufficient REV (use the faucet only on a development network that
+offers one). If a signed submission has an uncertain outcome, check its
+status rather than submitting it again.
 
 **No server.** rhogov is a single web page. It talks only to the network node you
 chose; there's no rhogov server, database or account.
@@ -766,6 +790,4 @@ A facilitator can select reasoned consent instead of approval before any approva
 
 The compatibility default is a frozen electorate and final objections. On the policy-capable contract, open **Optional consent policy** before starting to select an append-only open electorate or allow repeat objections. The chosen versioned policy is recorded on chain and cannot change mid-round. In an open round only the issue opener can admit an additional signer before the deadline. The opening electorate remains intact; additions identify the admitting signer, address, sequence and block height. Admission is an issue-level permission, not an authenticated proof of current group membership. No existing signer, response or standing objection is removed.
 
-An eligible participant may abstain or raise a reasoned objection, then personally resolve it with a reason or withdraw it. An abstention may be followed by an objection. When repeat objections are explicitly enabled, a resolved or withdrawn objection may be followed by a new one; a standing objection cannot be overwritten. All response history remains visible. There is no participation threshold: even zero responses can yield **safe enough to try**. The distinct respondent and effective electorate counts are recorded at closure. Any signer can record closure after the deadline. Neither silence nor abstention is an affirmative vote, and neither outcome creates a personal commitment. The separate arguments board is not atomically locked by this extension; its combined snapshot and optional lock are separate downstream work. A revised proposal requires a new issue.
-
-The policy-capable Issue/5 shares a growing state cell. Single Issue writes use a 2,000,000-phlo signed budget (0.02 REV upfront at one dust per phlo); the actual fee depends on execution and the network price. Older contracts and ordinary Group/Inbox writes retain their previous budget. This is a resource safeguard, not a participation rule or a worst-case capacity guarantee. The 128-voter, 512-event and reason bounds remain technical limits; the deadline ceiling and group exit policy have not changed. Unknown policy values are not treated as the legacy default.
+An eligible participant may abstain or raise a reasoned objection, then personally resolve it with a reason or withdraw it. An abstention may be followed by an objection. When repeat objections are explicitly enabled, a resolved or withdrawn objection may be followed by a new one; a standing objection cannot be overwritten. All response history remains visible. There is no participation threshold: even zero responses can yield **safe enough to try**. The distinct respondent and effective electorate counts are recorded at closure. Any signer can record closure after the deadline. Neither silence nor abstention is an affirmative vote, and neither outcome creates a personal commitment. The separate matching arguments board is snapshotted at start, with its native digest and public argument count. Discussion stays open by default; explicitly check **Lock the arguments board until the consent outcome is recorded** to lock it atomically. Locking requires a matching group, the same opener, an open board and no active sealed round. An absent or incompatible board does not produce a false empty snapshot; an explicit lock request is refused if it cannot be applied. Late public arguments are marked separately. Any signer can finish after the deadline and release the matching lock; the recorded opening snapshot never changes. The UI checks the combined capability before sending open-roll or repeat-objection choices with the lock policy. No unsupported selection silently falls back. A revised proposal requires a new issue.

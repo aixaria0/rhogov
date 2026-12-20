@@ -14,15 +14,17 @@ import {
 import { Gov, type Group, type Issue, asksId, isMemberOf, isPending, makeId, pendingOf, q, qList, qSet } from "../chain/gov";
 import { displayName, gov, learnListed, myAddr } from "../state";
 import { ApproveModal, DeclineInvitation, DelegateModal, learnFrom, useV4 } from "./groups";
-import { Addr, Info, Loading, Modal, PersonField, act, go, nameOf, useAsync, usePeopleFilter } from "./kit";
+import { Addr, Info, Loading, Modal, PersonField, act, go, href, nameOf, useAsync, usePeopleFilter } from "./kit";
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
 import { WikiImport, WikiIssuePanel } from "./fedwiki";
 import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
 import type { WikiIssueDocument } from "../fedwiki";
 import { SealedCouncilControls } from "./sealed-council";
+import { argumentTiming } from "../chain/council-consent";
 import { CouncilConsentPanel } from "./council-consent";
 import { CouncilCommitments } from "./council-commitments";
+import { loadCouncilIssue } from "./issue-route";
 
 const cHref = (cid: string, ...rest: string[]) => `/c/${[cid, ...rest].map(encodeURIComponent).join("/")}`;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -302,14 +304,20 @@ function NewCouncilModal({ onClose }: { onClose: () => void }) {
 
 // --- a council ----------------------------------------------------------------------
 
-export function CouncilScreen({ cid, tab = "decisions", sub }: { cid: string; tab?: string; sub?: string }) {
+type CouncilRoute = { cid: string; tab?: string; sub?: string };
+export function CouncilScreen(props: CouncilRoute) {
+  const { c } = gov.value!;
+  return <CouncilScreenScope key={JSON.stringify([c.node, c.chain ?? "", c.group, c.issue, props.cid])} {...props} />;
+}
+
+function CouncilScreenScope({ cid, tab = "decisions", sub }: CouncilRoute) {
   const G = gov.value!;
   const a = useAsync(() => loadCouncil(cid), [G.c.group, cid]);
   return (
     <Loading a={a}>{() => {
       const d = a.data;
       if (!d) return <div class="empty">This council doesn't exist. <a href="#/councils">All councils</a></div>;
-      if (tab === "d" && sub) return <DecisionScreen d={d} iid={sub} />;
+      if (tab === "d" && sub) return <DecisionScreen key={sub} d={d} iid={sub} />;
       const me = myAddr.value;
       const facilitator = d.weights?.by ?? d.group.admins[0];
       const newcomers = d.participants.filter((p) => !(d.weights?.voters ?? []).includes(p));
@@ -704,19 +712,23 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
 function DecisionScreen({ d, iid }: { d: CouncilData; iid: string }) {
   const G = gov.value!;
   const a = useAsync(async () => {
-    const [i, args, side] = await Promise.all([G.issue(iid), G.issue(argsIssueId(iid)), G.issue(wikiIssueId(iid)).catch(() => null)]);
-    if (!i) return null;
+    const screen = await loadCouncilIssue(G, iid);
+    if (screen.kind !== "ordinary") return screen;
+    const { i, args } = screen;
+    const side = await G.issue(wikiIssueId(iid)).catch(() => null);
     const results: ChamberResult[] = await Promise.all(d.chambers.map(async (ch) => {
       const b = chamberBallots(ch, i.ballots);
       const outcome = Object.keys(b).length ? await G.chamberOutcome(ch.id, iid, b).catch(() => null) : null;
       return { chamber: ch, outcome, share: approvalShare(i.options, outcome), ballots: Object.keys(b).length, members: ch.members.length, votes: approvals(i.options, b) };
     }));
-    return { i, args, results, wiki: readWikiAttachment(i, side) };
+    return { kind: "ordinary", i, args, results, wiki: readWikiAttachment(i, side) } as const;
   }, [G.c.issue, iid, d.group.id]);
   return (
     <Loading a={a}>{() => {
-      if (!a.data) return <div class="empty">This decision doesn't exist.</div>;
-      return <Decision d={d} {...a.data} />;
+      const screen = a.data;
+      if (!screen || screen.kind === "missing") return <div class="empty">This decision doesn't exist.</div>;
+      if (screen.kind === "charter") return <div class="empty">Charter proposals use the read-only issue view. {screen.i.gid && <a href={href("v", screen.i.gid, screen.i.id)}>Open charter status</a>}</div>;
+      return <Decision d={d} i={screen.i} args={screen.args} results={screen.results} wiki={screen.wiki} />;
     }}</Loading>
   );
 }
@@ -772,8 +784,8 @@ function Decision({ d, i, args, results, wiki }: { d: CouncilData; i: Issue; arg
 
       {!i.consent && facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
 
-      <div class="section"><Deliberation i={i} args={args} open={!closed && !i.consent} /></div>
-      <CouncilConsentPanel key={i.id} issue={i} canStart={facilitator && !closed && (!args?.sealed || args.sealed.closed)} />
+      <div class="section"><Deliberation i={i} args={args} open={args?.status === "open" && args.gid === i.gid && (i.consent ? i.consent.policy !== null && (i.consent.freezeArgs === false || (i.consent.freezeArgs === true && i.consent.closed)) : !closed)} /></div>
+      <CouncilConsentPanel key={i.id} issue={i} canStart={facilitator && !closed} canFreeze={!!args && args.status === "open" && args.by === i.by && args.gid === i.gid && (!args.sealed || args.sealed.closed)} />
 
       {!i.consent && !closed && (ph.phase === "vote" || ph.phase === "decided") && (
         <div class="section card">
@@ -835,7 +847,10 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
   const [opt, setOpt] = useState(i.options[0] ?? "");
   const [text, setText] = useState("");
   if (!args) return null;
-  const list = args.options.map(decodeArg).filter((x): x is NonNullable<ReturnType<typeof decodeArg>> => !!x);
+  const list = args.options.flatMap((raw, index) => {
+    const decoded = decodeArg(raw);
+    return decoded ? [{ ...decoded, timing: args.gid === i.gid && index < (args.publicOptions?.length ?? 0) ? argumentTiming(i.consent, args.id, index) : "unknown" }] : [];
+  });
   const endorse: Record<string, number> = {};
   for (const b of Object.values(args.ballots)) for (const r of b) endorse[r] = (endorse[r] ?? 0) + 1;
   const mine = (me && args.ballots[me]) || [];
@@ -859,7 +874,7 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
             {!xs.length && <div class="muted small" style={{ padding: ".4rem 0" }}>None yet.</div>}
             {xs.map((x) => (
               <div class="row small arg" style={{ padding: ".35rem 0", borderBottom: "1px solid var(--line)", flexWrap: "nowrap" }}>
-                <span class="grow">{x.text}</span>
+                <span class="grow">{x.text}{x.timing === "later" && <span class="muted small"> · Added after consent started</span>}</span>
                 <button class={`small ${mine.includes(x.raw) ? "primary" : ""}`} disabled={!canAct} onClick={() => toggle(x.raw)} title="Endorse">👍 {endorse[x.raw] ?? 0}</button>
               </div>
             ))}

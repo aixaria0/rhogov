@@ -1,9 +1,11 @@
 // groups.tsx — the groups directory and a group's page (members, trust, delegation, votes).
 import { useState } from "preact/hooks";
 import { type Community, type Group, type Issue, type Standing, asksId, isMemberOf, isPending, makeId, membershipStatus, pendingOf, q, qSet } from "../chain/gov";
-import { displayName, forgetMembership, gov, learnGroups, learnNames, myAddr } from "../state";
-import { Addr, Info, Loading, Modal, PLAIN, PersonField, Trust, act, go, href, nameOf, useAsync, usePeopleFilter } from "./kit";
+import { chainReset, displayName, forgetMembership, gov, learnGroups, learnNames, liveGenesis, myAddr, nodeBase } from "../state";
+import { resolveBrowserCharterPin, type BrowserCharterScope } from "../chain/charter-v2-browser.js";
+import { Addr, Info, Loading, Modal, PLAIN, PersonField, Trust, act, go, href, nameOf, route, useAsync, usePeopleFilter } from "./kit";
 import { IssueCard, NewIssueModal } from "./votes";
+import { CharterHandoffModal } from "./charter-handoff";
 import { COUNCIL_PREFIX, isAuxIssue } from "../chain/council";
 
 /** The contract labels a group's creator with the group's own name; that is not a person's name. */
@@ -186,19 +188,45 @@ export function DeclineInvitation({ g }: { g: Group }) {
 }
 
 function Votes({ g, issues, member }: { g: Group; issues: Issue[]; member: boolean }) {
+  const G = gov.value!;
+  const wallet = myAddr.value;
+  const admin = membershipStatus(g, wallet) === "admin";
   const [creating, setCreating] = useState(false);
+  const [charter, setCharter] = useState<string | null>(null);
+  const target = JSON.stringify([G.c.node, G.c.chain, G.c.group, G.c.issue, g.id, wallet]);
+  const current = () => {
+    const { parts } = route.value;
+    return gov.value === G && myAddr.value === wallet &&
+      parts[0] === "g" && parts[1] === g.id && (parts[2] ?? "votes") === "votes";
+  };
+  const publicationScope = (): BrowserCharterScope | null => {
+    if (!wallet || !current() || chainReset.value || !G.c.chain) return null;
+    const genesis = liveGenesis.value[nodeBase(G.c.node)];
+    if (!genesis) return null;
+    return {node:G.c.node,genesis:G.c.chain,liveGenesis:genesis,groupUri:G.c.group,
+      issueUri:G.c.issue,groupId:g.id,wallet};
+  };
+  const canPublish = admin && !!resolveBrowserCharterPin(publicationScope());
   const open = issues.filter((i) => i.status !== "closed").reverse();
   const closed = issues.filter((i) => i.status === "closed").reverse();
   return (
     <div class="stack">
       <div class="row between">
         <span class="muted">Members propose questions; everyone the vote is open to can vote; the node counts.</span>
-        {member && <button class="primary" onClick={() => setCreating(true)}>＋ New vote</button>}
+        <div class="row wrap">
+          {admin && <button onClick={() => setCharter(target)}>Preview signed charter</button>}
+          {member && <button class="primary" onClick={() => setCreating(true)}>＋ New vote</button>}
+        </div>
       </div>
       {!issues.length && <div class="card soft empty">No votes yet.{member ? " Start one with “New vote”." : ""}</div>}
       {open.map((i) => <IssueCard i={i} g={g} />)}
       {closed.length > 0 && <><h3 class="section">Closed</h3>{closed.map((i) => <IssueCard i={i} g={g} />)}</>}
       {creating && <NewIssueModal g={g} onClose={() => setCreating(false)} />}
+      {admin && charter === target && <CharterHandoffModal key={target}
+        groupId={g.id} groupName={g.name} current={current}
+        preview={artifact => G.previewSuccessCharterV2(artifact)}
+        submit={canPublish ? (artifact, plan, review) => G.publishReviewedSuccessCharterV2(artifact, plan, publicationScope, review) : undefined}
+        onClose={() => setCharter(null)} />}
     </div>
   );
 }
