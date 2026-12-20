@@ -24,6 +24,9 @@ const group=[{addr:revAddressOf(toHex(key)),role:"admin"}];
 assert.doesNotThrow(()=>verifyCharterSignatures(charter,group));
 assert.throws(()=>verifyCharterSignatures(charter,[{...group[0],addr:"wrong"}]));
 assert.throws(()=>verifyCharterSignatures({...charter,signatures:[]},group));
+const unsupportedPolicy = { ...charter, charterRule: { id: "simple-majority", version: 1, settings: {} } };
+assert.throws(() => encodeCharterTitle(unsupportedPolicy), /explicit charterRule requires a versioned charter reference/);
+assert.throws(() => opening(unsupportedPolicy, group.map(m => m.addr)), /explicit charterRule requires a versioned charter reference/);
 const plan = opening(charter, group.map(m => m.addr));
 const item={id:vector.proposalId,gid:charter.group.id,...plan,status:"open",mode:"approval",guests:[],rollLog:[]};
 assert.equal(readCharterIssue(item,charter.group.id,charter.charterHash).status,"pending");
@@ -126,3 +129,94 @@ checkCharterRuleProposal(vector.content, (hash: string) => {
 }, (artifact: ExportedCharter) => {
   verifyCharterSignatures(artifact, group);
 });
+import { buildCharterV2, charterReferenceV2 } from "../src/chain/charter-protocol-v2.js";
+import { projectRhoGovLegacyCharter, readRhoGovCharterPolicyV2 } from "../src/chain/success-charter-v2.js";
+
+const makeV2 = (numerator: number, denominator: number) =>
+  buildCharterV2(vector.content, {
+    id: "majority-with-quorum", version: 1, settings: { quorum: { numerator, denominator } },
+  }, projectRhoGovLegacyCharter);
+const signV2 = (hash: string) => {
+  const bytes = new TextEncoder().encode("qos:success-charter/1:handoff\n"+hash+"\n"+anchor);
+  const sig = secp256k1.sign(sha256(bytes),key,{prehash:false,format:"compact"});
+  return "sc1:"+anchor+":"+toHex(pub)+":"+toHex(sig);
+};
+const firstV2 = makeV2(1,4);
+const signedV2 = { ...firstV2.content, charterHash: firstV2.charterHash, signatures:[signV2(firstV2.charterHash)] };
+const makeObservation = (artifact: typeof signedV2) => ({
+  id: proposalId(artifact.charterHash), gid: charter.group.id,
+  title: charterReferenceV2(artifact, group.map(m=>m.addr), projectRhoGovLegacyCharter).title,
+  options: ["approve","reject","abstain"], voters: group.map(m=>m.addr),
+  guests: [], rollLog: [], mode: "approval", status: "closed",
+});
+const v2Observation = makeObservation(signedV2);
+const expectedV2 = { groupId:charter.group.id, charterHash:signedV2.charterHash };
+const v2Status = readRhoGovCharterPolicyV2(v2Observation,signedV2,expectedV2,group);
+assert.equal(v2Status.status,"pending");
+assert.equal(v2Status.ruleVerified,true);
+const { rollLog: _missingHistory, ...freshV2Observation } = v2Observation;
+const freshV2Status = readRhoGovCharterPolicyV2(freshV2Observation,signedV2,expectedV2,group);
+assert.equal(freshV2Status.status,"pending");
+assert.equal(freshV2Status.ruleVerified,true);
+assert.equal(freshV2Status.rollHistory,"not-reported");
+assert.equal(freshV2Status.openingEvidence,"unverified");
+assert.throws(()=>readRhoGovCharterPolicyV2({...freshV2Observation,rollLog:[{}]},signedV2,expectedV2,group));
+
+assert.ok("rule" in v2Status);
+assert.deepEqual(v2Status.rule,{ id:"majority-with-quorum", version:1, settings:{quorum:{numerator:1,denominator:4}} });
+assert.equal(readRhoGovCharterPolicyV2(v2Observation,null,expectedV2,group).ruleVerified,false);
+assert.throws(()=>readRhoGovCharterPolicyV2({...v2Observation,id:"unrelated"},null,expectedV2,group));
+assert.throws(()=>readRhoGovCharterPolicyV2(v2Observation,signedV2,expectedV2,[{...group[0],role:"member"}]));
+const secondV2 = makeV2(1,2);
+const staleWallet = { ...secondV2.content, charterHash:secondV2.charterHash, signatures:signedV2.signatures };
+assert.notEqual(staleWallet.charterHash,signedV2.charterHash);
+assert.throws(()=>readRhoGovCharterPolicyV2(makeObservation(staleWallet),staleWallet,
+  {groupId:charter.group.id,charterHash:staleWallet.charterHash},group));
+console.log("PASS: versioned charter settings are bound to an actual wallet, with status pending");
+
+
+// Exercise the existing status entry point with a raw Issue/4 row. No second
+// read or native tally can substitute for an unverified artifact.
+const { Gov } = await import("../src/chain/gov");
+const { id: v2Id, rollLog: omittedRollLog, ...v2Stored } = v2Observation;
+const v2Raw = { ...v2Stored, voters: Object.fromEntries(v2Stored.voters.map(v => [v, true])), guests: {} };
+let v2Reads = 0;
+const statusClient = {
+  c: { issue: "rho:id:fixture" },
+  read: async (_uri: string, verb: string, args: string[]) => {
+    assert.equal(verb, "issueOf");
+    assert.deepEqual(args, [JSON.stringify(v2Id)]);
+    v2Reads++;
+    return v2Raw;
+  },
+} as unknown as InstanceType<typeof Gov>;
+const observedV2Status = await Gov.prototype.successCharterStatus.call(statusClient, expectedV2.groupId, expectedV2.charterHash);
+assert.equal(observedV2Status.status, "pending");
+assert.equal(observedV2Status.proposalId, v2Id);
+assert.equal(observedV2Status.artifact, "unverified");
+assert.equal(v2Reads, 1);
+await assert.rejects(Gov.prototype.successCharterStatus.call(statusClient, "wrong-group", expectedV2.charterHash));
+const invalidRollClient = {
+  ...statusClient, c: { issue: "rho:id:fixture" },
+  read: async () => ({ ...v2Raw, voters: { [group[0].addr]: false } }),
+} as unknown as InstanceType<typeof Gov>;
+await assert.rejects(Gov.prototype.successCharterStatus.call(invalidRollClient, expectedV2.groupId, expectedV2.charterHash), /roll/);
+console.log("PASS: RhoGov v2 status dispatch makes one read and leaves evidence pending");
+
+let previewReads = 0;
+const v2PreviewClient = {
+  group: async (gid: string) => {
+    assert.equal(gid, expectedV2.groupId);
+    previewReads++;
+    return { members: group };
+  },
+} as unknown as InstanceType<typeof Gov>;
+await assert.rejects(Gov.prototype.previewSuccessCharterV2.call(v2PreviewClient,
+  { ...signedV2, charterHash: "f".repeat(64) }), /charter hash/);
+assert.equal(previewReads, 0);
+const planV2 = await Gov.prototype.previewSuccessCharterV2.call(v2PreviewClient, signedV2);
+assert.equal(planV2.status, "preview");
+assert.equal(planV2.proposalId, v2Id);
+assert.equal(planV2.title, v2Observation.title);
+assert.equal(previewReads, 1);
+console.log("PASS: RhoGov v2 validates before group read and previews exact policy without a write");

@@ -1,6 +1,7 @@
 // The Inbox's history of collected messages (#1, Inbox/4): search by subject and
 // sender, and delete an entry for good.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./fixtures";
 import { onboard, open, person, settle, startCommunity } from "./helpers";
 
 async function send(p: Page, to: string, subject: string, body: string) {

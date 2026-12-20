@@ -1,3 +1,4 @@
+import { closeTestContext } from "../explore-lifecycle";
 // redteam.probe.spec.ts — the red-team probes that need a live node.
 //
 // EXPECTED RED. Each probe asserts the behaviour a competent user needs and fails until the
@@ -8,7 +9,8 @@
 // from outside the session is opened and no third-party community is touched.
 //
 // Declaration order matters and is deliberate: RP6 kills this page's API routes, so it runs last.
-import { expect, test, type Dialog, type Page } from "@playwright/test";
+import { expect, type Dialog, type Page } from "@playwright/test";
+import { test } from "../fixtures";
 import {
   coldStart, firstGroupAndVote, joinGroup, onboard, open, person, reviewDialog, settle, visibleText,
 } from "../helpers-redteam";
@@ -27,9 +29,9 @@ test.describe("red team, live", () => {
     const bob = await person(browser, "second-person");
     await onboard(bob, "Bob", invite);
     await joinGroup(bob, groupHash);
-    await bob.context().close();
+    await closeTestContext(bob.context());
   });
-  test.afterAll(async () => { await page.context().close(); });
+  test.afterAll(async () => { await closeTestContext(page.context()); });
 
   // Scenario T7 — review-before-sign, kept for 2 of ~25 writes. Rung RC.
   test("RP1 — with review on, casting a vote shows the exact term [RT-07]", async () => {

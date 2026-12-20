@@ -1,7 +1,7 @@
 // #291 — map QuantumOS success-charter/1 into RhoGov Issue/4 without a new
 // consensus contract. Only an immutable reference goes on chain.
 // No "closed => approved" shortcut: Issue/4's result is an opener's claim.
-import { inspectReference, OPTIONS, checkLocalCopy } from "./charter-policy.js";
+import { inspectReference, OPTIONS, checkLocalCopy, assertLegacyCharterPolicy } from "./charter-policy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { blake2b } from "@noble/hashes/blake2.js";
@@ -49,7 +49,9 @@ export function encodeCharterTitle(charter: ExportedCharter): string {
   parseCharterTitle(title);
   return title;
 }
-function rejectMemberSignatureClaims(charter: ExportedCharter): void {
+export type CharterWalletEnvelope = Pick<ExportedCharter, "charterHash" | "members" | "signatures">;
+
+function rejectMemberSignatureClaims(charter: Pick<CharterWalletEnvelope, "members">): void {
   if (charter.members.some(m => !m || typeof m !== "object" || "signature" in m))
     throw new Error("member.signature is unsupported: dyncap is hash-only TOFU, not signing");
 }
@@ -62,6 +64,7 @@ export function parseCharterTitle(title: string): ExportedCharter {
   if (charter?.schema !== "success-charter/1" || charter?.version !== 1
       || !hex64.test(charter?.charterHash || "") || !Array.isArray(charter?.signatures)
       || !Array.isArray(charter?.members) || !charter.group?.id) throw new Error("bad charter schema");
+  assertLegacyCharterPolicy(charter);
   rejectMemberSignatureClaims(charter);
   const text=canonical(charter);
   if (/cap:room:/i.test(text) || /room[_-]?cap/i.test(text) || /"personal[_-]?(goals?|notes?|habits?)"\s*:/i.test(text))
@@ -85,7 +88,7 @@ function walletAddress(pub: string): string {
   for (const b of [...payload,...check]) {if (b!==0) break;out="1"+out;}
   return out;
 }
-export function verifyCharterSignatures(charter: ExportedCharter,
+export function verifyCharterSignatures(charter: CharterWalletEnvelope,
                                         chainMembers: {addr:string;role:string}[]): void {
   rejectMemberSignatureClaims(charter);
   const seen = new Set<string>();

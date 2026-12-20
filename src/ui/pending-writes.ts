@@ -15,8 +15,8 @@ export const writeId = (key: string) => hex(blake2b(new TextEncoder().encode(key
 /**
  * Writes that were signed and may still land, kept across a reload.
  *
- * Only a write whose outcome is still unknown stays here: one that landed, ran and
- * failed, or was definitely not carried is forgotten as soon as that is known. While
+ * Only a write whose outcome is still unknown stays here. Finalized successes and
+ * failures are forgotten when they are confirmed on their original chain. While
  * one is here, the same action is not started again — that is how it would happen
  * twice — and Account lists it so its signature can be looked up. The record holds
  * the title, the network, the signer and the signature: never the key or the term.
@@ -25,7 +25,7 @@ export const writeId = (key: string) => hex(blake2b(new TextEncoder().encode(key
  * write in flight, and the community install keeps its own resume (setup.tsx),
  * which `act(…, { receipt: false })` leaves to it.
  */
-export interface PendingWrite { id: string; title: string; node: string; addr: string; sig: string; at: number; key?: string; damaged?: true }
+export interface PendingWrite { id: string; title: string; node: string; addr: string; sig: string; genesis?: string; at: number; key?: string; damaged?: true }
 const PENDING = "rhogov:pending-write:";
 /**
  * Where a pending write is kept: one record per network, signer and action, so the
