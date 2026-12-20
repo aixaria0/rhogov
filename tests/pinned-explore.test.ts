@@ -14,7 +14,7 @@ test("pinned explore uses one unsigned post-state read and keeps the returned bl
     block: { blockHash: hash },
     expr: [{ ExprInt: { data: 1 } }],
   })));
-  assert.deepEqual(await node.exploreAt(term, hash), {
+  assert.deepEqual(await node.explorePinnedAt(term, hash), {
     observedBlockHash: hash, readAt: "pinned-block-post-state", values: [1],
   });
   assert.equal(fetch.mock.calls.length, 1);
@@ -37,7 +37,7 @@ test("pinned explore refuses malformed, missing, or different response provenanc
     const fetch = t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, _init?: RequestInit) =>
       new Response(JSON.stringify(response)));
     try {
-      await assert.rejects(node.exploreAt(term, hash), reason);
+      await assert.rejects(node.explorePinnedAt(term, hash), reason);
       assert.equal(fetch.mock.calls.length, 1);
       assert.equal(fetch.mock.calls[0].arguments[0], route);
     } finally {
@@ -49,7 +49,7 @@ test("pinned explore refuses malformed, missing, or different response provenanc
 test("pinned explore does not fall back when the route is unavailable", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, _init?: RequestInit) =>
     new Response("unknown route", { status: 404 }));
-  await assert.rejects(node.exploreAt(term, hash), /unknown route/);
+  await assert.rejects(node.explorePinnedAt(term, hash), /unknown route/);
   assert.equal(fetch.mock.calls.length, 1);
   assert.equal(fetch.mock.calls[0].arguments[0], route);
 });
@@ -58,7 +58,7 @@ test("noncanonical block hashes fail before any read", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, _init?: RequestInit) => {
     throw new Error("must not reach transport");
   });
-  await assert.rejects(node.exploreAt(term, "a".repeat(63)), /Invalid pinned explore block hash/);
-  await assert.rejects(node.exploreAt(term, "A".repeat(64)), /Invalid pinned explore block hash/);
+  await assert.rejects(node.explorePinnedAt(term, "a".repeat(63)), /Invalid pinned explore block hash/);
+  await assert.rejects(node.explorePinnedAt(term, "A".repeat(64)), /Invalid pinned explore block hash/);
   assert.equal(fetch.mock.calls.length, 0);
 });

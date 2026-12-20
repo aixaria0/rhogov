@@ -19,6 +19,8 @@ import { openBrowserReviewedCharter, type BrowserCharterScope, type CharterPrevi
 import { proposalId as charterProposalId, encodeCharterTitle,
          verifyCharterSignatures, readCharterIssue, type ExportedCharter, type CharterStatus
        } from "./success-charter";
+import { readConsentPolicy, readCombinedConsentPolicy, type CouncilConsent, type ConsentResponseKind, type ConsentEntry, type ConsentPolicy, type ConsentAdmission, type CombinedConsentPolicy, type ArgumentsSnapshot } from "./council-consent";
+import { readSealedEstimate, sealedPayload, type SealedRound } from "./sealed-council";
 import { revAddressOf } from "./keys";
 import { looksLike, nameError } from "./people";
 import { RNode, type RhoValue, type Tick } from "./node";
@@ -94,6 +96,7 @@ export interface Group {
   name: string;
   policy: "open" | "invite";
   admins: string[];
+  adminReady?: string[];
   members: Member[];
   invited: string[];
   /**
@@ -150,12 +153,26 @@ export interface Issue {
   status: "open" | "locked" | "closed";
   mode: "approval" | "ranked";
   options: string[];
+  /** Native public options, before client-projected sealed reveals. */
+  publicOptions?: string[];
   voters: string[];
   guests: string[];
   ballots: Record<string, string[]>;
   results: Record<string, RhoValue>;
+  sealed?: SealedRound;
+  commitments?: CouncilCommitment[];
+  consent?: CouncilConsent;
   /** Every change to the roll, logged by Issue/4 with how many ballots were already in. Empty on older contracts. */
   rollLog: { seq: number; voters: number; ballotsBefore: number }[];
+}
+
+export interface CouncilCommitment {
+  token: string;
+  index: number;
+  action: string;
+  member: string;
+  executor: string;
+  status: "active" | "withdrawn" | "used";
 }
 
 export interface Standing {
@@ -195,6 +212,10 @@ function humanError(parts: string[]): string {
     "not the opener": "Only the person who opened this issue can do that.",
     "last admin": "You're this group's only admin, and others are still in it. Make someone else an admin first (Members & trust), then try again.",
     "not on the roll": "This vote isn't open to you. Ask whoever opened it to add you.",
+    "arguments frozen by consent": "Arguments are frozen by consent.",
+    "invalid or busy arguments board": "Check the arguments board owner, group and status, and finish any active sealed round first.",
+    "consent round frozen": "This decision is frozen for consent.",
+    "sealed round active": "This decision is frozen during the sealed round.",
     "not open": "Voting on this issue is closed.",
     closed: "This issue is closed.",
     "invite-only locker": "That inbox only accepts messages from people its owner has invited.",
@@ -222,6 +243,7 @@ export function toGroup(id: string, raw: RhoValue): Group | null {
     name: String(g.name ?? id),
     policy: g.policy === "invite" ? "invite" : "open",
     admins: keys(g.admins),
+    ...(g.adminReady ? { adminReady: keys(g.adminReady) } : {}),
     members,
     invited: keys(g.invited),
     asked: [],
@@ -244,6 +266,75 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
   }
   const ballots: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(asMap(i.ballots))) ballots[k] = asList(v as RhoValue).map(String);
+  const options = asList(i.options).map(String);
+  const publicOptions = [...options];
+  const r = asMap(i.sealed);
+  const sealed: SealedRound | undefined = typeof r.nonce === "string" && typeof r.commitUntil === "number" && typeof r.revealUntil === "number"
+    ? { nonce: r.nonce, commitUntil: r.commitUntil, revealUntil: r.revealUntil,
+        commits: asMap(r.commits) as Record<string, string>, reveals: asMap(r.reveals) as Record<string, string>,
+        withdrawn: keys(r.withdrawn), closed: r.closed === true } : undefined;
+  if (sealed?.closed) {
+    for (const addr of Object.keys(sealed.reveals).sort()) {
+      const wire = sealed.reveals[addr];
+      if (typeof wire !== "string") continue;
+      const text = core.channelText.decode(wire);
+      if (i.mode === "estimate" && !Object.hasOwn(ballots, addr)) {
+        const estimate = readSealedEstimate(text, options);
+        if (estimate.length) ballots[addr] = estimate;
+      }
+      if (i.mode === "args" && !options.includes(text)) options.push(text);
+    }
+  }
+  const c = asMap(i.consent);
+  const responses: Record<string, ConsentResponseKind> = Object.create(null);
+  const standing: Record<string, string> = Object.create(null);
+  const history: ConsentEntry[] = [];
+  const isResponse = (x: unknown): x is ConsentResponseKind => x === "object" || x === "resolve" || x === "withdraw" || x === "abstain";
+  for (const [member, kind] of Object.entries(asMap(c.responses))) if (isResponse(kind)) responses[member] = kind;
+  for (const [member, reason] of Object.entries(asMap(c.standing))) if (typeof reason === "string") standing[member] = core.channelText.decode(reason);
+  for (const raw of asList(c.history)) {
+    const { author, kind, reason, height } = asMap(raw);
+    if (typeof author === "string" && isResponse(kind) && typeof reason === "string" && Number.isSafeInteger(height))
+      history.push({ author, kind, reason: core.channelText.decode(reason), height });
+  }
+  const rollHistory: ConsentAdmission[] = [];
+  for (const raw of asList(c.rollHistory)) {
+    const { author, kind, member, height, seq } = asMap(raw);
+    if (typeof author === "string" && kind === "enroll" && typeof member === "string" &&
+        Number.isSafeInteger(height) && height >= 0 && Number.isSafeInteger(seq) && seq > 0)
+      rollHistory.push({ author, kind, member, height, seq });
+  }
+  const at = asMap(c.argsAt);
+  let argsAt: ArgumentsSnapshot | undefined;
+  if (typeof at.boardId === "string") {
+    if (at.status === "recorded" && Number.isSafeInteger(at.count) && at.count >= 0 &&
+        typeof at.hash === "string" && /^[a-f0-9]{64}$/.test(at.hash) &&
+        typeof at.opener === "string" && at.codec === "rhogov-args-at/1") {
+      argsAt = { boardId: at.boardId, status: "recorded", count: at.count, hash: at.hash, opener: at.opener, codec: at.codec };
+    } else if (at.status === "absent" || at.status === "unpaired" || at.status === "invalid-options") {
+      argsAt = { boardId: at.boardId, status: at.status };
+    }
+  }
+  const combined = readCombinedConsentPolicy(c.policy);
+  const policy = combined ? (c.freezeArgs === combined.freezeArgs ? combined : null) : readConsentPolicy(c.policy);
+  const consent: CouncilConsent | undefined = typeof c.proposal === "string" && Number.isSafeInteger(c.until)
+    && (c.outcome === "pending" || c.outcome === "safe-enough-to-try" || c.outcome === "objection-outstanding")
+    ? { proposal: c.proposal, until: c.until, roll: keys(c.roll), history, responses, standing, closed: c.closed === true, outcome: c.outcome,
+        ...(Object.hasOwn(c,"policy") ? { policy } : {}),
+        ...(typeof c.freezeArgs === "boolean" ? { freezeArgs: c.freezeArgs } : {}),
+        ...(argsAt ? { argsAt } : {}),
+        ...(Object.hasOwn(c,"openingRoll") ? { openingRoll: keys(c.openingRoll) } : {}),
+        ...(Object.hasOwn(c,"rollHistory") ? { rollHistory } : {}),
+        ...(Number.isSafeInteger(c.responded) && c.responded >= 0 ? { responded:c.responded } : {}),
+        ...(Number.isSafeInteger(c.eligible) && c.eligible >= 0 ? { eligible:c.eligible } : {}) } : undefined;
+  const commitments: CouncilCommitment[] = [];
+  for (const [token, raw] of Object.entries(asMap(i.commitments))) {
+    const { index, action, member, executor, status } = asMap(raw as RhoValue);
+    if (typeof action === "string" && typeof index === "number" && typeof member === "string" && typeof executor === "string"
+        && (status === "active" || status === "withdrawn" || status === "used")) {
+      commitments.push({ token, index, action, member, executor, status });
+    }
+  }
   return {
     id,
     gid: String(i.gid ?? ""),
@@ -251,11 +342,14 @@ export function toIssue(id: string, raw: RhoValue): Issue | null {
     by: String(i.by ?? ""),
     status: i.status === "closed" ? "closed" : i.status === "locked" ? "locked" : "open",
     mode: i.mode === "ranked" ? "ranked" : "approval",
-    options: asList(i.options).map(String),
+    options, publicOptions,
     voters: keys(i.voters),
     guests: keys(i.guests),
     ballots,
     results: asMap(i.results),
+    ...(sealed ? { sealed } : {}),
+    ...(commitments.length ? { commitments } : {}),
+    ...(consent ? { consent } : {}),
     rollLog: asList(i.rollLog).map((e) => asMap(e)).map((e) => ({ seq: Number(e.seq ?? 0), voters: Number(e.voters ?? 0), ballotsBefore: Number(e.ballotsBefore ?? 0) })),
   };
 }
@@ -400,7 +494,16 @@ export class Gov {
     if (!key) throw new GovError("Set up your identity first (Account).");
     const term = forDeploy(core.writeProgram(uri, "self", verb, args));
     await gate(term, onTick);
-    return check(await this.node.deploy(term, key, { onTick }));
+    // Combined Issue/5 shares a growing state cell across all single writes.
+    // Native CI reproduced exhaustion at 2M and completed the same fixture
+    // at 3M. Select by capability BEFORE signing, never by automatic retry.
+    // This is a candidate budget, not a worst-case resource guarantee.
+    let phloLimit: number | undefined;
+    if (uri === this.c.issue) {
+      if (await this.supportsConsentCombinedPolicy()) phloLimit = 3_000_000;
+      else if (verb === "consent" || await this.supportsConsentPolicy() || await this.supportsConsentArgsPolicy()) phloLimit = 2_000_000;
+    }
+    return check(await this.node.deploy(term, key, phloLimit === undefined ? { onTick } : { onTick, phloLimit }));
   }
 
   /** The exact rholang a write would sign — shown to the user before signing. */
@@ -509,6 +612,18 @@ export class Gov {
   }
   join(gid: string, label: string, t?: (s: string) => void) { return this.write(this.c.group, "join", [q(gid), q(label)], t); }
   leave(gid: string, t?: (s: string) => void) { return this.write(this.c.group, "leave", [q(gid)], t); }
+  private groupExitFeature?: Promise<boolean>;
+  supportsVoluntaryExit(): Promise<boolean> {
+    return (this.groupExitFeature ??= this.node.explore(core.readProgram(this.c.group, "exitSupported"))
+      .then(v => v[0] === true).catch(e => { this.groupExitFeature = undefined; throw e; }));
+  }
+  declineInvitation(gid: string, t?: (s: string) => void) { return this.write(this.c.group, "decline", [q(gid)], t); }
+  setAdminReady(gid: string, ready: boolean, t?: (s: string) => void) {
+    return this.write(this.c.group, "adminReady", [q(gid), String(ready)], t);
+  }
+  leaveWithSuccessor(gid: string, successor: string, t?: (s: string) => void) {
+    return this.write(this.c.group, "leave", [q(gid), q(successor)], t);
+  }
   invite(gid: string, addr: string, t?: (s: string) => void) { return this.write(this.c.group, "invite", [q(gid), q(addr)], t); }
   /** Withdraw an invitation (admins; Group/4 and later, see hasV4Contracts). */
   uninvite(gid: string, addr: string, t?: (s: string) => void) { return this.write(this.c.group, "uninvite", [q(gid), q(addr)], t); }
@@ -535,6 +650,104 @@ export class Gov {
   }
 
   // --- issues ----------------------------------------------------------------
+
+  private sealedFeature?: Promise<boolean>;
+  supportsSealedRounds(): Promise<boolean> {
+    return (this.sealedFeature ??= this.node.explore(core.readProgram(this.c.issue, "sealedSupported"))
+      .then(v => v[0] === true).catch(e => { this.sealedFeature = undefined; throw e; }));
+  }
+
+  sealedRound(iid: string, action: "start" | "commit" | "withdraw" | "reveal" | "finish", args: (string | number)[], t?: (s: string) => void) {
+    const wire = `[${args.map((x, index) => typeof x === "string"
+      ? q(action === "reveal" && index === 1 ? sealedPayload(x) : x) : String(x)).join(", ")}]`;
+    return this.write(this.c.issue, "sealed", [q(iid), q(action), wire], t);
+  }
+
+  private consentFeature?: Promise<boolean>;
+  supportsCouncilConsent(): Promise<boolean> {
+    return (this.consentFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentSupported"))
+      .then(v => v[0] === true).catch(e => { this.consentFeature = undefined; throw e; }));
+  }
+
+  private consentPolicyFeature?: Promise<boolean>;
+  supportsConsentPolicy(): Promise<boolean> {
+    return (this.consentPolicyFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentPolicySupported"))
+      .then(v => v[0] === true).catch(e => { this.consentPolicyFeature = undefined; throw e; }));
+  }
+
+  async startCouncilConsentPolicy(iid: string, index: number, blocks: number, policy: ConsentPolicy, t?: (s: string) => void) {
+    const p = readConsentPolicy(policy);
+    if (!p || !Number.isSafeInteger(index) || index < 0 || index >= 64 ||
+        !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100)
+      throw new GovError("Choose a valid consent policy, proposal and window.");
+    if (!await this.supportsConsentPolicy()) throw new GovError("This contract cannot record the selected consent policy.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), JSON.stringify([index, blocks, p])], t);
+  }
+
+  async enrollCouncilConsent(iid: string, addr: string, t?: (s: string) => void) {
+    if (!/^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(addr)) throw new GovError("Enter a complete REV address.");
+    if (!await this.supportsConsentPolicy()) throw new GovError("This contract cannot record consent enrollment.");
+    return this.write(this.c.issue, "consent", [q(iid), q("enroll"), JSON.stringify([addr])], t);
+  }
+
+  private consentArgsFeature?: Promise<boolean>;
+  supportsConsentArgsPolicy(): Promise<boolean> {
+    return (this.consentArgsFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentArgsPolicySupported"))
+      .then(v => v[0] === true).catch(e => { this.consentArgsFeature = undefined; throw e; }));
+  }
+
+  private consentCombinedFeature?: Promise<boolean>;
+  supportsConsentCombinedPolicy(): Promise<boolean> {
+    return (this.consentCombinedFeature ??= this.node.explore(core.readProgram(this.c.issue, "consentCombinedPolicySupported"))
+      .then(v => v[0] === true).catch(e => { this.consentCombinedFeature = undefined; throw e; }));
+  }
+
+  async startCouncilConsentCombined(iid: string, index: number, blocks: number, policy: CombinedConsentPolicy, t?: (s: string) => void) {
+    const p = readCombinedConsentPolicy(policy);
+    if (!p || !Number.isSafeInteger(index) || index < 0 || index >= 64 ||
+        !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100)
+      throw new GovError("Choose a valid combined consent policy, proposal and window.");
+    if (!await this.supportsConsentCombinedPolicy())
+      throw new GovError("This contract cannot record the combined consent policy. No consent was submitted.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), JSON.stringify([index, blocks, p])], t);
+  }
+
+  async startCouncilConsent(iid: string, index: number, blocks: number, t?: (s: string) => void, freezeArgs = false) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 64 || !Number.isSafeInteger(blocks) || blocks < 1 || blocks > 100 || typeof freezeArgs !== "boolean")
+      throw new GovError("Choose a proposal, arguments policy and a window from 1 to 100 blocks.");
+    if (!await this.supportsConsentArgsPolicy())
+      throw new GovError("This contract cannot record the arguments policy. No consent was submitted.");
+    return this.write(this.c.issue, "consent", [q(iid), q("start"), `[${index}, ${blocks}, {"freezeArgs": ${freezeArgs}}]`], t);
+  }
+
+  respondCouncilConsent(iid: string, op: ConsentResponseKind, reason: string, t?: (s: string) => void) {
+    const text = reason.trim();
+    const wire = core.channelText.encode(text);
+    if ((op === "object" || op === "resolve") && !text || op === "abstain" && text || wire.length > 2048)
+      throw new GovError("Enter a bounded reason for the objection or resolution.");
+    return this.write(this.c.issue, "consent", [q(iid), q(op), `[${q(wire)}]`], t);
+  }
+
+  finishCouncilConsent(iid: string, t?: (s: string) => void) {
+    return this.write(this.c.issue, "consent", [q(iid), q("finish"), "[]"], t);
+  }
+
+  private commitmentsFeature?: Promise<boolean>;
+  supportsCouncilCommitments(): Promise<boolean> {
+    return (this.commitmentsFeature ??= this.node.explore(core.readProgram(this.c.issue, "commitmentsSupported"))
+      .then(v => v[0] === true).catch(e => { this.commitmentsFeature = undefined; throw e; }));
+  }
+
+  offerCouncilCommitment(iid: string, index: number, token: string, executor: string, t?: (s: string) => void) {
+    if (!Number.isSafeInteger(index) || index < 0 || !/^[0-9a-f]{32}$/.test(token) || !/^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(executor)) {
+      throw new GovError("Choose a recorded action and a valid executor address.");
+    }
+    return this.write(this.c.issue, "commitment", [q(iid), q("offer"), `[${index}, ${q(token)}, ${q(executor)}]`], t);
+  }
+
+  handleCouncilCommitment(iid: string, op: "withdraw" | "use", token: string, t?: (s: string) => void) {
+    return this.write(this.c.issue, "commitment", [q(iid), q(op), `[${q(token)}]`], t);
+  }
 
   async issueIds(gid: string): Promise<string[]> { return asList(await this.read(this.c.issue, "issuesOf", [q(gid)])).map(String); }
   async issue(iid: string): Promise<Issue | null> { return toIssue(iid, await this.read(this.c.issue, "issueOf", [q(iid)])); }
@@ -798,9 +1011,9 @@ export class Gov {
    * soon as it exists, so the caller can remember it.
    */
   static async install(nodeUrl: string, key: string, onTick?: (s: string) => void,
-    opts: { resume?: string; onSubmitted?: (sig: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
+    opts: { resume?: string; onSubmitted?: (sig: string, genesis: string) => void; genesis?: string } = {}): Promise<{ inbox: string; group: string; issue: string }> {
     const node = new RNode(nodeUrl, opts.genesis);
-    const term = forDeploy([core.installInboxProgram(), core.installGroupProgram(), core.installIssueProgram()].join("\n|\n"));
+    const term = forDeploy([core.installInboxProgram(), core.installCouncilGroupProgram(), core.installCouncilIssueProgram()].join("\n|\n"));
     onTick?.(opts.resume ? "Looking for the community you started earlier…" : "installing Inbox, Group and Issue…");
     if (!opts.resume) await gate(term, onTick);
     // Measured: each install uses ~390k phlo, so three fit in 2M with room to spare.

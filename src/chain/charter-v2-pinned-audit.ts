@@ -168,7 +168,7 @@ export async function readRhoGovCharterAuditAt(
   }
 
   const issueValue = oneValue(
-    await node.exploreAt(readProgram(t.issueUri, "issueOf", [q(id)]), t.blockHash), t.blockHash, "Issue/4",
+    await node.explorePinnedAt(readProgram(t.issueUri, "issueOf", [q(id)]), t.blockHash), t.blockHash, "Issue/4",
   );
   if (issueValue === null) {
     return finish({
@@ -193,7 +193,7 @@ export async function readRhoGovCharterAuditAt(
   }
 
   const group = oneValue(
-    await node.exploreAt(readProgram(t.groupUri, "groupOf", [q(t.groupId)]), t.blockHash),
+    await node.explorePinnedAt(readProgram(t.groupUri, "groupOf", [q(t.groupId)]), t.blockHash),
     t.blockHash, "Group/4",
   );
   if (group === null) {
@@ -215,7 +215,7 @@ export async function readRhoGovCharterAuditAt(
   }
 
   const result = oneValue(
-    await node.exploreAt(standingProgram(t.groupUri, t.groupId, t.issueUri, id), t.blockHash),
+    await node.explorePinnedAt(standingProgram(t.groupUri, t.groupId, t.issueUri, id), t.blockHash),
     t.blockHash, "native standing",
   );
   if (result === null) {

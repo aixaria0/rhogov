@@ -26,6 +26,11 @@ test("the roll follows the group until the first ballot", async ({ browser }) =>
   await settle(alice);
   const issueHash = await alice.evaluate(() => location.hash);
 
+  // Leave the vote before Bob joins. The opener's periodic reads on the vote
+  // page can otherwise top up the roll before Help observes the missing member.
+  await open(alice, "#/");
+  await expect(alice.getByRole("heading", { name: "Hello, Alice" })).toBeVisible();
+
   // Bob joins after the vote opened, before anyone voted.
   const bob = await person(browser, "Bob");
   await onboard(bob, "Bob", invite);

@@ -8,15 +8,22 @@ import {
 } from "../chain/council";
 import { phaseOf } from "../chain/gates";
 import {
-  type Built, type CouncilSpec, type Definition, type Placement, RHOLO_TEMPLATE, checkDefinition, councilIdOf, definitionIssueId,
+  type Built, type CouncilCharter, type CouncilSpec, type Definition, type Placement, RHOLO_TEMPLATE, VOLUNTARY_CHARTER, checkDefinition, councilIdOf, definitionIssueId,
   exportDefinition, groupCalls, issueCalls, laterUnder, readPlacement, sourceOf,
 } from "../chain/definition";
 import { Gov, type Group, type Issue, asksId, isMemberOf, isPending, makeId, pendingOf, q, qList, qSet } from "../chain/gov";
 import { displayName, gov, learnListed, myAddr } from "../state";
-import { ApproveModal, DelegateModal, learnFrom, useV4 } from "./groups";
+import { ApproveModal, DeclineInvitation, DelegateModal, learnFrom, useV4 } from "./groups";
 import { Addr, Info, Loading, Modal, PersonField, act, go, href, nameOf, useAsync, usePeopleFilter } from "./kit";
 import { Ballot } from "./votes";
 import { Markdown } from "./markdown";
+import { WikiImport, WikiIssuePanel } from "./fedwiki";
+import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
+import type { WikiIssueDocument } from "../fedwiki";
+import { SealedCouncilControls } from "./sealed-council";
+import { argumentTiming } from "../chain/council-consent";
+import { CouncilConsentPanel } from "./council-consent";
+import { CouncilCommitments } from "./council-commitments";
 import { loadCouncilIssue } from "./issue-route";
 
 const cHref = (cid: string, ...rest: string[]) => `/c/${[cid, ...rest].map(encodeURIComponent).join("/")}`;
@@ -30,6 +37,7 @@ interface CouncilData extends Council {
   participants: string[];
   /** Where it sits in a structure loaded from a definition; null for a council made with the New council form. */
   placement: Placement | null;
+  charter?: CouncilCharter;
   /** Every council in the community as it stands, for sub-councils and export. */
   built: (Built & { placement: Placement | null })[];
 }
@@ -54,19 +62,23 @@ async function loadCouncil(cid: string): Promise<CouncilData | null> {
   if (!c) return null;
   const issues = await G.issues(cid);
   const built = await Promise.all(all.map(async (x) => builtOf(x, x.group.id === cid ? issues : await G.issues(x.group.id).catch(() => [] as Issue[]))));
+  const placement = built.find((b) => b.cid === cid)!.placement;
+  const source = built.find((b) => b.cid === placement?.source)?.placement?.def;
   const participants = [...new Set([...c.group.members, ...c.chambers.flatMap((ch) => ch.members)].map((m) => m.addr))];
   return {
     ...c,
     weights: issues.find((i) => i.id === weightsIssueId(cid)) ?? null,
     decisions: issues.filter((i) => !isAuxIssue(i.id)).reverse(),
     participants,
-    placement: built.find((b) => b.cid === cid)!.placement,
+    placement,
+    charter: placement?.charter ?? source?.charter,
     built,
   };
 }
 
 /** The facilitator's record on a decision: phase, and at the end the decision of record. */
 function recordOf(i: Issue): { phase: PhaseId; hold: boolean; rationale?: string; actions?: string[]; winner?: string | null; scores?: Record<string, number> } {
+  if (i.consent) return { phase: i.consent.closed ? "decided" : "vote", hold: true, winner: i.consent.outcome === "safe-enough-to-try" ? i.consent.proposal : null };
   const r = i.results[i.by];
   const m = r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, any>) : {};
   const phase = (PHASES.some((p) => p.id === m.phase) ? m.phase : i.status === "closed" ? "decided" : "deliberate") as PhaseId;
@@ -123,6 +135,17 @@ function parseDefinition(text: string, existing: Set<string>): { def?: Definitio
   try { return checkDefinition(JSON.parse(text), existing); } catch (e) { return { errors: [`This isn't valid JSON: ${(e as Error).message}`] }; }
 }
 
+function CharterCard({ charter, note }: { charter: CouncilCharter; note?: string }) {
+  return (
+    <aside class="callout small" aria-label="Council charter">
+      <b>Principle of Voluntary Collective Intelligence</b> <span class="muted">· Charter v{charter.version}</span>
+      <p>{charter.clause}</p>
+      <p>{charter.outcomeRule}</p>
+      {note && <p class="muted">{note}</p>}
+    </aside>
+  );
+}
+
 /**
  * Create the councils in `now` from a definition: one deploy for all their
  * groups, one for their voting-power estimates and definition records.
@@ -168,6 +191,7 @@ function LoadDefinitionModal({ existing, onClose }: { existing: Set<string>; onC
         )}
         {def && (
           <div class="card soft small">
+            <CharterCard charter={def.charter ?? VOLUNTARY_CHARTER} />
             <b>Creates now</b>
             <ul>{now.map((c) => <li>{c.name}{c.parent ? <>, under {nameOfSlug(c.parent)}</> : ""}: {c.chambers.map((ch) => ch.name + (ch.policy === "invite" ? " (invite only)" : "")).join(", ")}</li>)}</ul>
             {later.length > 0 && <><b>Later, when first needed</b><ul>{later.map((c) => <li>{c.name}, under {nameOfSlug(c.parent)}: {c.chambers.map((ch) => ch.name).join(", ")}</li>)}</ul></>}
@@ -242,7 +266,7 @@ function NewCouncilModal({ onClose }: { onClose: () => void }) {
     ];
     const made = await act(`Creating ${name.trim()} and ${chambers.length} stakeholder groups`, (t) => G.batch("group", calls, t), { risk: "consequential", key: `createCouncil:${cid}`, done: "Council and stakeholder groups created." });
     if (!made) return;
-    // The charter: the council's purpose, as the title of its voting-power estimate.
+    // The council's purpose is the title of its voting-power estimate.
     const opened = await act("Opening the voting-power estimate", (t) => G.openIssue(weightsIssueId(cid), cid, purpose.trim(), "estimate", chambers.map((c) => chamberId(cid, c.slug)), [me], t), { risk: "consequential", key: `openWeights:${cid}` });
     if (opened) go(cHref(cid));
   };
@@ -310,6 +334,8 @@ function CouncilScreenScope({ cid, tab = "decisions", sub }: CouncilRoute) {
             <span>Facilitated by {nameOf(facilitator)}</span>
             <span>· {d.participants.length} participants in {d.chambers.length} stakeholder groups</span>
           </div>
+          <CharterCard charter={d.charter ?? VOLUNTARY_CHARTER}
+            note={d.charter ? undefined : "RhoGov design commitment. This page has no stored template charter."} />
           {me === facilitator && (newcomers.length > 0 || asking.length > 0) && <WaitingPanel d={d} issues={d.weights ? [d.weights] : []} what="the voting-power estimates" />}
           {me !== facilitator && asking.length > 0 && <WaitingPanel d={d} issues={[]} what="" />}
           {approved.length > 0 && <JoinApproved d={d} chambers={approved} />}
@@ -377,7 +403,7 @@ function WaitingPanel({ d, issues, what }: { d: CouncilData; issues: Issue[]; wh
     if (ch.policy === "invite") await act(`Inviting ${nameOf(p)} to ${ch.name}`, (t) => G.invite(ch.id, p, t), {
       risk: "irreversible",
       key: `invite:${ch.id}:${p}`,
-      confirm: `Invite ${nameOf(p)} to ${ch.name}? Their address is written into the group's public state, where anyone can read it, and an invitation can't be withdrawn.`,
+      confirm: `Invite ${nameOf(p)} to ${ch.name}? Their address is recorded in the group's public state.`,
       done: "Invitation recorded on chain.",
     });
     await act(`Telling ${nameOf(p)} about ${ch.name}`, (t) => G.send(p, "invite", { gid: ch.id, group: ch.name, body: `You're invited to join ${ch.name} in ${d.group.name}, so your voice counts in its decisions.` }, t),
@@ -429,6 +455,7 @@ function JoinApproved({ d, chambers }: { d: CouncilData; chambers: Group[] }) {
     <div class="callout row between" style={{ marginTop: ".8rem" }}>
       <span>You're approved for <b>{chambers.map((c) => c.name).join(" and ")}</b>. Join to take part.</span>
       <button class="primary" onClick={join}>Join</button>
+      {chambers.map(ch => <div key={ch.id} aria-label={`${ch.name} invitation`}><DeclineInvitation g={ch} /></div>)}
     </div>
   );
 }
@@ -590,8 +617,10 @@ function PowerPanel({ d }: { d: CouncilData }) {
             <span class="small" style={{ width: "3.2rem", textAlign: "right" }}>{tot ? pct(est[ch.id] / tot) : "–"}</span>
           </label>
         ))}
-        {onRoll ? <div><button class="primary" disabled={!tot} onClick={submit}>{mine ? "Update my estimate" : "Submit estimate"}</button></div>
+        {onRoll ? (!d.weights?.sealed || d.weights.sealed.closed) && <div><button class="primary" disabled={!tot} onClick={submit}>{mine ? "Update my estimate" : "Submit estimate"}</button></div>
           : <p class="callout warn small">{me && d.participants.includes(me) ? "The facilitator needs to add you to the roll first." : "Join a stakeholder group to take part."}</p>}
+        {d.weights && <SealedCouncilControls issue={d.weights} initialEmpty={!Object.keys(d.weights.ballots).length}
+          payload={tot ? JSON.stringify(estimateBallot(est)) : null} />}
         <Info title="How the voting power is worked out">Voting power is the <b>median</b> of everyone's estimate for each group, so a few extreme estimates can't swing it. Estimates are public ballots on the council's estimate issue (<span class="mono">{d.weights?.id}</span>); anyone can recompute the median. Footnote [c] of the design doc argues validators should weigh more than other groups because they secure the network — this is where the participants decide how much more.</Info>
       </div>
     </div>
@@ -616,10 +645,10 @@ function Decisions({ d }: { d: CouncilData }) {
           <div class="card click" onClick={() => go(cHref(d.group.id, "d", i.id))}>
             <div class="row between"><h3 style={{ margin: 0 }}>{i.title}</h3><span class={`badge ${r.phase === "decided" ? "" : "accent"}`}>{ph.name}</span></div>
             <div class="row small muted" style={{ marginTop: ".3rem" }}>
-              <span>{i.options.length} options</span><span>· {Object.keys(i.ballots).length} voted</span>
+              {i.consent ? <span>Reasoned consent · {i.consent.outcome}</span> : <><span>{i.options.length} options</span><span>· {Object.keys(i.ballots).length} voted</span></>}
               {me === i.by && i.status !== "closed" && d.participants.some((p) => !i.voters.includes(p)) && <span class="badge warn">{d.participants.filter((p) => !i.voters.includes(p)).length} waiting to take part</span>}
               {r.phase === "decided" && r.winner && <span>· Decided: <b>{r.winner}</b></span>}
-              {r.phase === "vote" && me && i.voters.includes(me) && !i.ballots[me] && <span class="badge warn">Your vote is needed</span>}
+              {!i.consent && r.phase === "vote" && me && i.voters.includes(me) && !i.ballots[me] && <span class="badge warn">Your vote is needed</span>}
             </div>
           </div>
         );
@@ -634,17 +663,21 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
   const [title, setTitle] = useState("");
   const [context, setContext] = useState("");
   const [opts, setOpts] = useState<string[]>(["", ""]);
+  const [wiki, setWiki] = useState<ImportedWiki | null>(null);
+  const [wikiBusy, setWikiBusy] = useState(false);
   const clean = [...new Set(opts.map((o) => o.trim()).filter(Boolean))];
-  const ok = title.trim() && clean.length >= 2;
+  const ok = !wikiBusy && title.trim() && clean.length >= 2;
   const create = async () => {
     const iid = makeId(title);
     onClose();
     const roll = d.participants;
-    // One deploy, two issues: the decision itself and its deliberation board.
+    if (wiki) saveWikiSnapshot(wiki);
+    // The decision and deliberation board, plus an optional compact wiki reference.
     const r = await act(`Preparing “${title.trim()}”`, (t) => G.batch("issue", [
       ["open", [q(iid), q(d.group.id), q(title.trim()), q("approval"), qList(clean), qSet(roll)]],
       ["open", [q(argsIssueId(iid)), q(d.group.id), q(context.trim() || title.trim()), q("args"), "[]", qSet(roll)]],
       ["propose", [q(iid), `{"phase": "deliberate"}`]],
+      ...(wiki ? [wikiOpenCall(iid, d.group.id, wiki.document)] : []),
     ], t), { risk: "consequential", key: `prepare:${iid}`, done: "Deliberation is open." });
     if (r) go(cHref(d.group.id, "d", iid));
   };
@@ -658,6 +691,7 @@ function NewDecisionModal({ d, onClose }: { d: CouncilData; onClose: () => void 
           <span class="hint">What's the problem, what does success look like, what do people need to know?</span>
           <textarea rows={4} value={context} onInput={(e) => setContext((e.target as HTMLTextAreaElement).value)} />
         </label>
+        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc) { setTitle(old => wikiProposalDefaults(old, [], doc.page).title); setOpts(old => wikiProposalDefaults("", old, doc.page).options); } }} />
         <div class="field"><b>Options</b>
           {opts.map((o, k) => (
             <div class="row">
@@ -681,24 +715,25 @@ function DecisionScreen({ d, iid }: { d: CouncilData; iid: string }) {
     const screen = await loadCouncilIssue(G, iid);
     if (screen.kind !== "ordinary") return screen;
     const { i, args } = screen;
+    const side = await G.issue(wikiIssueId(iid)).catch(() => null);
     const results: ChamberResult[] = await Promise.all(d.chambers.map(async (ch) => {
       const b = chamberBallots(ch, i.ballots);
       const outcome = Object.keys(b).length ? await G.chamberOutcome(ch.id, iid, b).catch(() => null) : null;
       return { chamber: ch, outcome, share: approvalShare(i.options, outcome), ballots: Object.keys(b).length, members: ch.members.length, votes: approvals(i.options, b) };
     }));
-    return { kind: "ordinary", i, args, results } as const;
+    return { kind: "ordinary", i, args, results, wiki: readWikiAttachment(i, side) } as const;
   }, [G.c.issue, iid, d.group.id]);
   return (
     <Loading a={a}>{() => {
       const screen = a.data;
       if (!screen || screen.kind === "missing") return <div class="empty">This decision doesn't exist.</div>;
       if (screen.kind === "charter") return <div class="empty">Charter proposals use the read-only issue view. {screen.i.gid && <a href={href("v", screen.i.gid, screen.i.id)}>Open charter status</a>}</div>;
-      return <Decision d={d} i={screen.i} args={screen.args} results={screen.results} />;
+      return <Decision d={d} i={screen.i} args={screen.args} results={screen.results} wiki={screen.wiki} />;
     }}</Loading>
   );
 }
 
-function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Issue | null; results: ChamberResult[] }) {
+function Decision({ d, i, args, results, wiki }: { d: CouncilData; i: Issue; args: Issue | null; results: ChamberResult[]; wiki: WikiIssueDocument | null }) {
   const G = gov.value!;
   const me = myAddr.value;
   const rec = recordOf(i);
@@ -731,7 +766,7 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
         ))}
       </div>
       <p class="muted small">{PHASES[phaseIx].what}</p>
-      {!closed && <GateNote ph={ph} by={i.by} />}
+      {!i.consent && !closed && <GateNote ph={ph} by={i.by} />}
       {me && !onRoll && !closed && (
         // Someone who joined after the decision opened can read it but not take part
         // yet: say so, and what happens next, instead of greyed-out buttons (#83).
@@ -743,14 +778,16 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
       )}
 
       {args?.title && args.title !== i.title && <div class="card soft section"><b>Background</b><Markdown text={args.title} /></div>}
+      <WikiIssuePanel key={G.c.issue + ":" + i.id + ":" + (wiki?.contentHash ?? "")} issue={i} background={args?.title ?? ""} document={wiki} />
 
-      {closed && <RecordView i={i} rec={rec} args={args} />}
+      {!i.consent && closed && <RecordView i={i} rec={rec} args={args} canCommit={!!me && d.participants.includes(me)} />}
 
-      {facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
+      {!i.consent && facilitator && !closed && <WaitingPanel d={d} issues={[i, ...(args ? [args] : [])]} what="this decision" />}
 
-      <div class="section"><Deliberation i={i} args={args} open={!closed} /></div>
+      <div class="section"><Deliberation i={i} args={args} open={args?.status === "open" && args.gid === i.gid && (i.consent ? i.consent.policy !== null && (i.consent.freezeArgs === false || (i.consent.freezeArgs === true && i.consent.closed)) : !closed)} /></div>
+      <CouncilConsentPanel key={i.id} issue={i} canStart={facilitator && !closed} canFreeze={!!args && args.status === "open" && args.by === i.by && args.gid === i.gid && (!args.sealed || args.sealed.closed)} />
 
-      {!closed && (ph.phase === "vote" || ph.phase === "decided") && (
+      {!i.consent && !closed && (ph.phase === "vote" || ph.phase === "decided") && (
         <div class="section card">
           <h2>Your vote</h2>
           {!me ? null : !onRoll ? <p class="muted small">You can vote once you're added to this decision (see above).</p> : (
@@ -767,13 +804,13 @@ function Decision({ d, i, args, results }: { d: CouncilData; i: Issue; args: Iss
         </div>
       )}
 
-      {(ph.phase === "vote" || ph.phase === "decided") && <StakeholderResults i={i} results={results} power={power} total={total} />}
+      {!i.consent && (ph.phase === "vote" || ph.phase === "decided") && <StakeholderResults i={i} results={results} power={power} total={total} />}
 
-      {facilitator && !closed && (
+      {!i.consent && facilitator && !closed && (
         <div class="section card">
           <h3>Facilitator</h3>
           <div class="row">
-            {ph.phase === "deliberate" && <button class="primary" onClick={() => setPhase("vote")}>Open voting now</button>}
+            {ph.phase === "deliberate" && (!args?.sealed || args.sealed.closed) && <button class="primary" onClick={() => setPhase("vote")}>Open voting now</button>}
             {ph.phase !== "deliberate" && <button onClick={() => setPhase("deliberate", true)}>Back to deliberation</button>}
             {(ph.phase === "vote" || ph.phase === "decided") && <button class={ph.phase === "decided" ? "primary" : ""} onClick={() => setRecording(true)}>Record the decision</button>}
             {rec.hold && <button onClick={() => setPhase("deliberate")}>Let the gates move it again</button>}
@@ -810,11 +847,16 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
   const [opt, setOpt] = useState(i.options[0] ?? "");
   const [text, setText] = useState("");
   if (!args) return null;
-  const list = args.options.map(decodeArg).filter((x): x is NonNullable<ReturnType<typeof decodeArg>> => !!x);
+  const list = args.options.flatMap((raw, index) => {
+    const decoded = decodeArg(raw);
+    return decoded ? [{ ...decoded, timing: args.gid === i.gid && index < (args.publicOptions?.length ?? 0) ? argumentTiming(i.consent, args.id, index) : "unknown" }] : [];
+  });
   const endorse: Record<string, number> = {};
   for (const b of Object.values(args.ballots)) for (const r of b) endorse[r] = (endorse[r] ?? 0) + 1;
   const mine = (me && args.ballots[me]) || [];
-  const canAct = open && !!me && args.voters.includes(me);
+  const eligible = open && !!me && args.voters.includes(me);
+  const sealing = !!args.sealed && !args.sealed.closed;
+  const canAct = eligible && !sealing;
   const toggle = (raw: string) => {
     const next = mine.includes(raw) ? mine.filter((x) => x !== raw) : [...mine, raw];
     act(mine.includes(raw) ? "Withdrawing endorsement" : "Endorsing", (t) => G.cast(args.id, next, t), { risk: "routine", key: `endorse:${args.id}` });
@@ -832,7 +874,7 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
             {!xs.length && <div class="muted small" style={{ padding: ".4rem 0" }}>None yet.</div>}
             {xs.map((x) => (
               <div class="row small arg" style={{ padding: ".35rem 0", borderBottom: "1px solid var(--line)", flexWrap: "nowrap" }}>
-                <span class="grow">{x.text}</span>
+                <span class="grow">{x.text}{x.timing === "later" && <span class="muted small"> · Added after consent started</span>}</span>
                 <button class={`small ${mine.includes(x.raw) ? "primary" : ""}`} disabled={!canAct} onClick={() => toggle(x.raw)} title="Endorse">👍 {endorse[x.raw] ?? 0}</button>
               </div>
             ))}
@@ -845,7 +887,7 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
           </div>
         );
       })}
-      {canAct && (
+      {eligible && (
         <div class="card soft stack" style={{ marginTop: "1rem" }}>
           <b>Add a point</b>
           <div class="row">
@@ -854,10 +896,12 @@ function Deliberation({ i, args, open }: { i: Issue; args: Issue | null; open: b
           </div>
           <div class="row">
             <input class="grow" value={text} placeholder="One clear point" onInput={(e) => setText((e.target as HTMLInputElement).value)} />
-            <button disabled={!text.trim()} onClick={() => { const t0 = text.trim(); setText(""); act("Adding your point", (t) => G.addOption(args.id, encodeArg(side, opt, t0), t), { risk: "routine", key: `point:${args.id}:${t0}` }); }}>Add</button>
+            {!sealing && <button disabled={!text.trim()} onClick={() => { const t0 = text.trim(); setText(""); act("Adding your point", (t) => G.addOption(args.id, encodeArg(side, opt, t0), t), { risk: "routine", key: `point:${args.id}:${t0}` }); }}>Add</button>}
           </div>
         </div>
       )}
+      {open && <SealedCouncilControls issue={args} initialEmpty={!args.options.length && !Object.keys(args.ballots).length}
+        payload={eligible && text.trim() && i.options.includes(opt) ? encodeArg(side, opt, text.trim()) : null} />}
     </div>
   );
 }
@@ -919,7 +963,7 @@ function RecordModal({ i, total, onClose }: { i: Issue; total: ReturnType<typeof
     ], t), {
       risk: "irreversible",
       key: `record:${i.id}`,
-      confirm: `Record this decision and close both issues? It cannot be reopened: the decision of record is what the council is held to, and the deliberation closes with it.`,
+      confirm: "Record this outcome and close voting and deliberation? The record cannot be reopened. Any commitment to act requires the member's own revocable consent.",
       done: "Decision of record saved on chain.",
     });
   };
@@ -936,7 +980,7 @@ function RecordModal({ i, total, onClose }: { i: Issue; total: ReturnType<typeof
         </label>
         <label class="field">Rationale<span class="hint">Why this outcome; note any significant dissent.</span>
           <textarea rows={3} value={rationale} onInput={(e) => setRationale((e.target as HTMLTextAreaElement).value)} /></label>
-        <label class="field">Action items<span class="hint">One per line — who does what, by when.</span>
+        <label class="field">Action items<span class="hint">Record voluntary next steps, one per line. Each person must opt in separately and can withdraw.</span>
           <textarea rows={3} value={actions} onInput={(e) => setActions((e.target as HTMLTextAreaElement).value)} /></label>
         <p class="muted small">Closes voting and deliberation, and stores the record (with the scores) under your name on the decision.</p>
       </div>
@@ -944,7 +988,7 @@ function RecordModal({ i, total, onClose }: { i: Issue; total: ReturnType<typeof
   );
 }
 
-function RecordView({ i, rec, args }: { i: Issue; rec: ReturnType<typeof recordOf>; args: Issue | null }) {
+function RecordView({ i, rec, args, canCommit }: { i: Issue; rec: ReturnType<typeof recordOf>; args: Issue | null; canCommit: boolean }) {
   const dissent = (args?.options ?? []).map(decodeArg).filter((x) => x && x.side === "con" && x.option === rec.winner) as { raw: string; text: string }[];
   const endorse = (raw: string) => Object.values(args?.ballots ?? {}).filter((b) => b.includes(raw)).length;
   return (
@@ -953,6 +997,7 @@ function RecordView({ i, rec, args }: { i: Issue; rec: ReturnType<typeof recordO
       <div class="callout"><b>{rec.winner ?? "No decision"}</b></div>
       {rec.rationale && <p style={{ marginTop: ".8rem", whiteSpace: "pre-wrap" }}>{rec.rationale}</p>}
       {rec.actions && rec.actions.length > 0 && <><h3>Action items</h3><ul>{rec.actions.map((x) => <li>{x}</li>)}</ul></>}
+      {rec.actions && rec.actions.length > 0 && <CouncilCommitments issue={i} actions={rec.actions} canOffer={canCommit} />}
       {dissent.length > 0 && <><h3>Recorded dissent</h3><ul class="small">{dissent.map((x) => <li>{x.text} <span class="muted">({endorse(x.raw)} endorsed)</span></li>)}</ul></>}
       <p class="small muted">Recorded on chain by <Addr addr={i.by} avatar={false} /> from the voting power as it stood then. The combination is recomputed from live ratings and delegations, so it can read differently later with the record untouched — this is what the council decided. Ballots and arguments stay public for review.</p>
     </div>
@@ -971,6 +1016,7 @@ function AddStakeholderGroup({ d }: { d: CouncilData }) {
   const me = myAddr.value;
   const [adding, setAdding] = useState(false);
   if (!me || me !== (d.weights?.by ?? d.group.admins[0])) return null;
+  if (d.weights?.sealed && !d.weights.sealed.closed) return null;
   return (
     <div style={{ marginTop: ".8rem" }}>
       <button onClick={() => setAdding(true)}>＋ Add a stakeholder group</button>

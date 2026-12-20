@@ -49,10 +49,8 @@ test("a deploy still unknown after 15 minutes says not to repeat it", async ({ b
 
   // The node accepts the deploy, but every status read still says it has not landed.
   await alice.route("**/api/deploy", (route) => route.fulfill({ status: 200, body: "Success" }));
-  await alice.route("**/api/v1/deploy-status/*", (route) => route.fulfill({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ NotProcessed: { status: "Block not yet available" } }),
+  await alice.route("**/api/v1/deploy-settlement/*", (route) => route.fulfill({
+    json: { deployId: route.request().url().split("/").at(-1), stage: "notProcessed" },
   }));
   await alice.clock.install();
 
@@ -63,7 +61,7 @@ test("a deploy still unknown after 15 minutes says not to repeat it", async ({ b
   // awaited status-fetch continuation observes the advanced frozen clock.
   await alice.clock.fastForward(15 * 60_000 + 1_000);
 
-  await expect(alice.getByText(/It hasn't appeared in a block after 15 minutes/)).toBeVisible();
+  await expect(alice.getByText(/hasn't confirmed finality/)).toBeVisible();
   await expect(alice.getByText(/Don't repeat it yet/)).toBeVisible();
 });
 
@@ -74,10 +72,13 @@ test("a deploy that ran and failed says its fee was still charged", async ({ bro
   await alice.getByPlaceholder("e.g. RChain Cooperative").fill(`Failed ${Date.now()}`);
 
   await alice.route("**/api/deploy", (route) => route.fulfill({ status: 200, body: "Success" }));
+  await alice.route("**/api/v1/deploy-settlement/*", (route) => route.fulfill({
+    json: { deployId: route.request().url().split("/").at(-1), stage: "finalizedError", finalized: true, blockHash: "ab".repeat(32) },
+  }));
   await alice.route("**/api/v1/deploy-status/*", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
-    body: JSON.stringify({ ProcessedWithError: { deployError: "deliberate test failure" } }),
+    body: JSON.stringify({ ProcessedWithError: { deployError: "deliberate test failure", block: { blockHash: "ab".repeat(32) } } }),
   }));
   await alice.clock.install();
 
@@ -88,6 +89,6 @@ test("a deploy that ran and failed says its fee was still charged", async ({ bro
   // awaited status-fetch continuation observes the advanced frozen clock.
   await alice.clock.fastForward(1_000);
 
-  await expect(alice.getByText(/its fee was still charged/)).toBeVisible();
+  await expect(alice.getByText(/its fee was still charged/i)).toBeVisible();
   await expect(alice.getByText(/deliberate test failure/)).toBeVisible();
 });

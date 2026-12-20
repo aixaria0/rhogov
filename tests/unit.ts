@@ -2,7 +2,7 @@
 import { ARCHIVE_MAX_BYTES, exportInboxArchive, mergeInboxArchive, parseInboxArchive } from "../src/inbox-archive";
 import { approvalShare, approvals, asking, chamberPower, combine, decodeArg, encodeArg, estimateBallot, parseEstimate } from "../src/chain/council";
 import { checkGate, phaseOf } from "../src/chain/gates";
-import { RHOLO_TEMPLATE, checkDefinition, exportDefinition, groupCalls, issueCalls, laterUnder, readPlacement, sourceOf } from "../src/chain/definition";
+import { RHOLO_TEMPLATE, VOLUNTARY_CHARTER, checkDefinition, exportDefinition, groupCalls, issueCalls, laterUnder, readPlacement, sourceOf } from "../src/chain/definition";
 import { Gov, type Group, type GroupsRead, type InboxMessage, membershipStatus, pendingOf, readRecord, ReviewDeclined, toGroup } from "../src/chain/gov";
 import {
   active, addCommunity, addressBook, archived, archiveForTransfer, chainIdOf, chainReset, displayName, earlier, fromEarlierChain,
@@ -17,7 +17,7 @@ import { revAddressOf, signDeployData, signLegacyDeployData } from "../src/chain
 import genesisDeploy from "./fixtures/rholo-genesis-deploy.json";
 import testnetRelease from "../src/chain/releases/testnet.json";
 import { decryptKeystore, encryptKeystore, ethAddressOf, keystoreFileName, looksLikeKeystore } from "../src/chain/keystore";
-import { decode, NotCarried, RNode, type Tick } from "../src/chain/node";
+import { decode, StillUnknown, RNode, type Tick } from "../src/chain/node";
 import { chainFailure } from "../src/chain/errors";
 import { forgetPending, keepPending, pendingFor, pendingWrites, ReceiptRefused, writeId } from "../src/ui/pending-writes";
 
@@ -206,7 +206,11 @@ ok("vote counts: one per person per option, unknown options ignored",
   const T = RHOLO_TEMPLATE;
   const good = checkDefinition(JSON.parse(JSON.stringify(T)));
   ok("definition: the rholo template checks", !!good.def && good.errors.length === 0, good.errors);
+  ok("definition: the checked template preserves the voluntary charter", eq(good.def?.charter, VOLUNTARY_CHARTER));
   const errs = (d: any, ex?: Set<string>) => checkDefinition(d, ex).errors;
+  for (const charter of [null, { ...VOLUNTARY_CHARTER, version: "2" }, { ...VOLUNTARY_CHARTER, clause: "Different clause" }, { ...VOLUNTARY_CHARTER, outcomeRule: "" }]) {
+    ok("definition: a malformed or changed charter is rejected", errs({ ...T, charter }).some((e) => e.includes('"charter"')), charter);
+  }
   const base = { kind: "rhogov-council-definition", version: 1 };
   const ch2 = [{ slug: "a", name: "A" }, { slug: "b", name: "B" }];
   ok("definition: not JSON-shaped is refused", errs([1]).length === 1);
@@ -227,8 +231,17 @@ ok("vote counts: one per person per option, unknown options ignored",
   const pl = readPlacement(JSON.parse(ic[1][1][2]));
   ok("definition: the stored title has no backslash for the rholang parser to refuse", !ic[1][1][2].includes("\\"), ic[1][1][2].slice(0, 80));
   ok("definition: the source council records the whole file", sourceOf(T) === "council-rholo-network" && pl?.parent === null && pl?.def?.councils.length === T.councils.length, pl);
+  ok("definition: the source records the charter in the file", eq(pl?.def?.charter, VOLUNTARY_CHARTER));
+  const { charter: _charter, ...legacy } = T;
+  const storedLegacy = readPlacement(encodeURIComponent(JSON.stringify({ parent: null, source: sourceOf(legacy), def: legacy })));
+  ok("definition: old stored records read without claiming a charter", !!storedLegacy?.def && storedLegacy.def.charter === undefined, storedLegacy);
+  const importedLegacy = readPlacement(JSON.parse(issueCalls(legacy, now, "me")[1][1][2]));
+  ok("definition: loading a legacy file records the charter", eq(importedLegacy?.def?.charter, VOLUNTARY_CHARTER), importedLegacy);
   const child = readPlacement(JSON.parse(issueCalls(T, [T.councils[1]], "me")[1][1][2]));
   ok("definition: a later council records its parent, not the file", child?.parent === "council-rholo-network" && child.source === "council-rholo-network" && !child.def, child);
+  ok("definition: a later council stores the inherited charter", eq(child?.charter, VOLUNTARY_CHARTER), child);
+  const legacyChild = readPlacement(JSON.parse(issueCalls(legacy, [legacy.councils[1]], "me")[1][1][2]));
+  ok("definition: a later council from a legacy file still records the charter", eq(legacyChild?.charter, VOLUNTARY_CHARTER), legacyChild);
   ok("definition: later councils wait under their parent", laterUnder(T, "council-rholo-network", new Set(["council-rholo-network", "council-rholo-fees"])).length === 5);
   const built = [
     { cid: "council-rholo-network", name: "Net", purpose: "p", parent: null, chambers: [{ id: "council-rholo-network.users", name: "Users", policy: "open" as const }, { id: "council-rholo-network.validators", name: "Validators", policy: "invite" as const }] },
@@ -237,6 +250,7 @@ ok("vote counts: one per person per option, unknown options ignored",
   ];
   const ex = exportDefinition("council-rholo-network", built, T);
   ok("definition: export round-trips through the checker", checkDefinition(ex).errors.length === 0, checkDefinition(ex).errors);
+  ok("definition: export retains the voluntary charter", eq(checkDefinition(ex).def?.charter, VOLUNTARY_CHARTER));
   ok("definition: export keeps the tree and the councils not yet created", eq(ex.councils.map((c) => c.slug).sort(), T.councils.map((c) => c.slug).sort()) && ex.councils.find((c) => c.slug === "rholo-fees")?.parent === "rholo-network" && !ex.councils.find((c) => c.slug === "rholo-fees")?.later);
   ok("definition: export from a sub-council makes it the top", (() => { const e = exportDefinition("council-rholo-fees", built); return e.councils.length === 1 && !e.councils[0].parent; })());
 }
@@ -290,18 +304,58 @@ ok("vote counts: one per person per option, unknown options ignored",
   setActive(null);
 }
 
-// A reasonless refusal that was not carried is safe to retry (#63).
+// A timeout is not terminal. Only finality on the original chain clears a receipt.
 {
-  let caught: unknown;
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const originalTimeout = globalThis.setTimeout;
+  let now = 0;
+  let reads = 0;
+  const genesis = "22".repeat(32);
+  const blockHash = "11".repeat(32);
+  const node = new RNode("http://offline", genesis);
+  try {
+    Date.now = () => now;
+    globalThis.setTimeout = ((fn: () => void, delay = 0) => {
+      now += delay;
+      queueMicrotask(fn);
+      return 0;
+    }) as unknown as typeof setTimeout;
+    globalThis.fetch = async () => { reads++; return new Response("unavailable", { status: 503 }); };
+    let caught: unknown;
+    try { await node.outcome("sig", { timeoutMs: 120_000, unconfirmed: true }); }
+    catch (e) { caught = e; }
+    ok("all settlement reads unavailable keeps the original signature pending",
+      reads > 0 && caught instanceof StillUnknown && caught.sig === "sig" && /Don't repeat/.test(caught.message));
 
-  // This zero-timeout offline check pins the NotCarried message/contract only; the
-  // network path into this branch is covered separately by the browser scenarios.
-  try { await new RNode("http://offline").outcome("sig", { timeoutMs: 0, unconfirmed: true }); }
-  catch (e) { caught = e; }
-
-  ok("not-carried outcome says retry is safe",
-    caught instanceof NotCarried && /safe to try again/i.test(caught.message) && /nothing was charged/i.test(caught.message),
-    caught instanceof Error ? caught.message : caught);
+    let row = { deployId: "sig", stage: "includedUnfinalized", finalized: false, blockHash, settlementConfirmed: false };
+    let executionReads = 0;
+    globalThis.fetch = async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/v1/deploy-settlement/sig") return Response.json(row);
+      if (path === "/api/blocks/0/0") return Response.json([{ blockNumber: 0, blockHash: genesis }]);
+      if (path === "/api/v1/deploy-status/sig") {
+        executionReads++;
+        return Response.json({ ProcessedWithSuccess: { deployResult: [{ ExprInt: { data: 7 } }], block: { blockHash } } });
+      }
+      throw new Error(`unhandled test request ${path}`);
+    };
+    ok("inclusion alone does not clear pending status", await node.deployStatus("sig") === "waiting");
+    caught = undefined;
+    try { await node.outcome("sig", { timeoutMs: 900 }); } catch (e) { caught = e; }
+    ok("inclusion does not return execution results before finality", caught instanceof StillUnknown && executionReads === 0);
+    row = { ...row, stage: "finalizedSuccess", finalized: true, settlementConfirmed: true };
+    const outcome = await node.outcome("sig", { timeoutMs: 900 });
+    ok("a finalized receipt reads the result from the same block", eq(outcome, [7]) && executionReads === 1);
+    let refused = false;
+    try { await new RNode("http://offline", "33".repeat(32)).deployStatus("sig"); }
+    catch (e) { refused = e instanceof StillUnknown; }
+    ok("a terminal result on another genesis cannot clear the original receipt", refused);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalNow;
+    globalThis.setTimeout = originalTimeout;
+  }
 }
 
 // The same write cannot be started twice while the first is still in flight (#63).

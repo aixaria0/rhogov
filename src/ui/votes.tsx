@@ -10,6 +10,9 @@ import { loadIssueScreen, needsCharterIssueView } from "./issue-route";
 import { readSelectedCharterArchive, type CharterArchiveInput } from "./charter-archive-input";
 import { readRhoGovCharterAuditAt } from "../chain/charter-v2-pinned-audit.js";
 import TESTNET_RELEASE from "../chain/releases/testnet.json" with { type: "json" };
+import { WikiImport, WikiIssuePanel } from "./fedwiki";
+import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
+import type { WikiIssueDocument } from "../fedwiki";
 
 /** Long enough for a page of context; every character is stored on chain and costs phlo. */
 const ABOUT_MAX = 5000;
@@ -64,19 +67,23 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
   const [about, setAbout] = useState("");
   const [opts, setOpts] = useState<string[]>(["", ""]);
   const [mode, setMode] = useState<"approval" | "ranked">("approval");
+  const [wiki, setWiki] = useState<ImportedWiki | null>(null);
+  const [wikiBusy, setWikiBusy] = useState(false);
   const clean = [...new Set(opts.map((o) => o.trim()).filter(Boolean))];
   const reservedTitle = needsCharterIssueView(title.trim());
-  const ok = title.trim() && !reservedTitle && clean.length >= 2 && about.length <= ABOUT_MAX;
+  const ok = !wikiBusy && title.trim() && !reservedTitle && clean.length >= 2 && about.length <= ABOUT_MAX;
   const create = async () => {
     if (!ok) return;
     const iid = makeId(title);
     onClose();
     const roll = g.members.map((m) => m.addr);
     // The description rides in the same deploy, as the title of `<iid>.about` (README, "stored as").
-    const r = await act(`Opening “${title.trim()}”`, (t) => about.trim()
+    if (wiki) saveWikiSnapshot(wiki);
+    const r = await act(`Opening “${title.trim()}”`, (t) => about.trim() || wiki
       ? G.batch("issue", [
         ["open", [q(iid), q(g.id), q(title.trim()), q(mode), qList(clean), qSet(roll)]],
-        ["open", [q(aboutIssueId(iid)), q(g.id), q(about.trim()), q("about"), "[]", qSet([])]],
+        ...(about.trim() ? [["open", [q(aboutIssueId(iid)), q(g.id), q(about.trim()), q("about"), "[]", qSet([])]] as [string, string[]]] : []),
+        ...(wiki ? [wikiOpenCall(iid, g.id, wiki.document)] : []),
       ], t)
       : G.openIssue(iid, g.id, title.trim(), mode, clean, roll, t), {
       risk: "consequential", key: `openIssue:${iid}`, done: "The vote is open.",
@@ -95,6 +102,7 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
           {about.length > ABOUT_MAX && <span class="badge warn">{about.length - ABOUT_MAX} characters over the {ABOUT_MAX} limit.</span>}
           {about.trim() && <details class="small"><summary>Preview</summary><Markdown text={about} /></details>}
         </label>
+        <WikiImport onBusy={setWikiBusy} onChange={doc => { setWiki(doc); if (doc) { setTitle(old => wikiProposalDefaults(old, [], doc.page).title); setOpts(old => wikiProposalDefaults("", old, doc.page).options); } }} />
         <div class="field"><b>Options</b>
           {opts.map((o, k) => (
             <div class="row">
@@ -129,14 +137,16 @@ function IssueRoute({ G, gid, iid }: { G: Gov; gid: string; iid: string }) {
   const a = useAsync(async () => {
     const view = await loadIssueScreen(G, gid, iid);
     if (view.kind === "ordinary") learnFrom([view.g], { community: G.c, addr: myAddr.value ?? "" });
-    return view;
-  }, [gid, iid]);
+    if (view.kind !== "ordinary") return view;
+    const side = await G.issue(wikiIssueId(iid)).catch(() => null);
+    return { ...view, wiki: readWikiAttachment(view.i, side) };
+  }, [G.c.issue, gid, iid]);
   return (
     <Loading a={a}>{() => {
       const view = a.data!;
       if (view.kind === "charter") return <CharterIssueView key={view.i.title} i={view.i} version={view.version} G={G} gid={gid} />;
       if (view.kind === "missing") return <div class="empty">This vote doesn't exist. <a href="#/groups">Back to groups</a></div>;
-      return <IssueView i={view.i} g={view.g} out={view.out} about={view.about} />;
+      return <IssueView i={view.i} g={view.g} out={view.out} about={view.about} wiki={view.wiki} />;
     }}</Loading>
   );
 }
@@ -296,7 +306,7 @@ function PinnedCharterDiagnostic({ G, gid, i }: { G: Gov; gid: string; i: Issue 
 /** Roll top-ups this tab has already sent, by issue and newcomers, so a failed one isn't retried on every refresh. */
 const toppedUp = new Set<string>();
 
-function IssueView({ i, g, out, about }: { i: Issue; g: Group; out: Outcome; about: string }) {
+function IssueView({ i, g, out, about, wiki }: { i: Issue; g: Group; out: Outcome; about: string; wiki: WikiIssueDocument | null }) {
   const G = gov.value!;
   const me = myAddr.value;
   const onRoll = !!me && (i.voters.includes(me) || i.guests.includes(me));
@@ -361,6 +371,7 @@ function IssueView({ i, g, out, about }: { i: Issue; g: Group; out: Outcome; abo
         <span>· {Object.keys(i.ballots).length} of {i.voters.length} voted</span>
       </div>
       {about && <div class="card soft" style={{ marginBottom: "1rem" }}><Markdown text={about} /></div>}
+      <WikiIssuePanel key={G.c.issue + ":" + i.id + ":" + (wiki?.contentHash ?? "")} issue={i} background={about} document={wiki} />
       {lateRoll.length > 0 && (
         <div class="callout warn small" style={{ marginBottom: "1rem" }}>
           Who may vote was changed {lateRoll.length === 1 ? "once" : `${lateRoll.length} times`} after voting began
