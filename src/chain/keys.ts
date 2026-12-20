@@ -105,7 +105,7 @@ export function encodeDeployData(d: DeployData): Uint8Array {
 
 const DEPLOY_SIGNATURE_TAG = new TextEncoder().encode("rchain-deploy-signature-v1");
 
-export function signDeployData(d: DeployData, secretHex: string, genesisHash: string): { deployer: string; signature: string } {
+function d1DeployPreimage(d: DeployData, genesisHash: string): Uint8Array {
   if (!/^[a-f0-9]{64}$/i.test(genesisHash)) throw new Error("Deploy signing requires a 32-byte genesis hash.");
   const tag = DEPLOY_SIGNATURE_TAG;
   const proto = encodeDeployData(d);
@@ -115,7 +115,18 @@ export function signDeployData(d: DeployData, secretHex: string, genesisHash: st
   bytes[2 + tag.length] = 1; // DeployDomain::Chain
   bytes.set(unhex(genesisHash), 3 + tag.length);
   bytes.set(proto, 35 + tag.length);
-  return signDeployPreimage(bytes, secretHex);
+  return bytes;
+}
+
+export function signDeployData(d: DeployData, secretHex: string, genesisHash: string): { deployer: string; signature: string } {
+  return signDeployPreimage(d1DeployPreimage(d, genesisHash), secretHex);
+}
+
+export function verifyD1DeployData(d: DeployData, deployer: string, signature: string, genesisHash: string): boolean {
+  try {
+    const digest = blake2b(d1DeployPreimage(d, genesisHash), { dkLen: 32 });
+    return secp256k1.verify(unhex(signature), digest, unhex(deployer), { prehash: false, format: "der" });
+  } catch { return false; }
 }
 
 /** Compatibility with the pinned playground build from before genesis-bound deploys. */

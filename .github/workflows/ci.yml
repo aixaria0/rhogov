@@ -9,6 +9,8 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm test          # rgov-core selftest + unit tests (no node needed)
+      - name: Success charter v2 known answers
+        run: node contract/check-success-charter-v2.mjs ./src/chain/charter-protocol-v2.js
       - run: npm run build     # typecheck + the single-file app
       - uses: actions/upload-artifact@v4
         with: { name: rhogov-index-html, path: dist/index.html }

@@ -1,11 +1,15 @@
 // votes.tsx — issues: create, cast (approval or ranked), and see the node's weighted result.
 import { useEffect, useState } from "preact/hooks";
-import { type Group, type Issue, type Outcome, isMemberOf, makeId, q, qList, qSet, readRecord } from "../chain/gov";
+import { type Gov, type Group, type Issue, type Outcome, isMemberOf, makeId, q, qList, qSet, readRecord } from "../chain/gov";
 import { gov, myAddr } from "../state";
 import { DelegateModal, learnFrom } from "./groups";
 import { aboutIssueId, isCouncilId } from "../chain/council";
 import { Addr, Info, Loading, Modal, PLAIN, act, go, nameOf, useAsync } from "./kit";
 import { Markdown } from "./markdown";
+import { loadIssueScreen, needsCharterIssueView } from "./issue-route";
+import { readSelectedCharterArchive, type CharterArchiveInput } from "./charter-archive-input";
+import { readRhoGovCharterAuditAt } from "../chain/charter-v2-pinned-audit.js";
+import TESTNET_RELEASE from "../chain/releases/testnet.json" with { type: "json" };
 import { WikiImport, WikiIssuePanel } from "./fedwiki";
 import { wikiIssueId, wikiOpenCall, readWikiAttachment, saveWikiSnapshot, wikiProposalDefaults, type ImportedWiki } from "../fedwiki-io";
 import type { WikiIssueDocument } from "../fedwiki";
@@ -19,10 +23,23 @@ const STATUS: Record<Issue["status"], [string, string]> = {
   closed: ["Closed", ""],
 };
 
+const ordinaryIssueHref = (gid: string, iid: string) => `/v/${encodeURIComponent(gid)}/${encodeURIComponent(iid)}`;
 export const issueHref = (gid: string, iid: string) =>
-  isCouncilId(gid) ? `/c/${encodeURIComponent(gid)}/d/${encodeURIComponent(iid)}` : `/v/${encodeURIComponent(gid)}/${encodeURIComponent(iid)}`;
+  isCouncilId(gid) ? `/c/${encodeURIComponent(gid)}/d/${encodeURIComponent(iid)}` : ordinaryIssueHref(gid, iid);
 
 export function IssueCard({ i, g }: { i: Issue; g?: Group }) {
+  if (needsCharterIssueView(i.title, i.id)) {
+    // Charter cards never present a plain Issue/4 winner or solicit generic votes.
+    return (
+      <div class="card click" onClick={() => go(ordinaryIssueHref(i.gid, i.id))}>
+        <div class="row between">
+          <h3 style={{ margin: 0 }}>Charter proposal</h3>
+          <span class="badge warn">Pending verification</span>
+        </div>
+        <small class="muted">{g?.name ?? i.gid}</small>
+      </div>
+    );
+  }
   const me = myAddr.value;
   const voted = !!me && !!i.ballots[me];
   const onRoll = !!me && (i.voters.includes(me) || i.guests.includes(me));
@@ -53,8 +70,10 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
   const [wiki, setWiki] = useState<ImportedWiki | null>(null);
   const [wikiBusy, setWikiBusy] = useState(false);
   const clean = [...new Set(opts.map((o) => o.trim()).filter(Boolean))];
-  const ok = !wikiBusy && title.trim() && clean.length >= 2 && about.length <= ABOUT_MAX;
+  const reservedTitle = needsCharterIssueView(title.trim());
+  const ok = !wikiBusy && title.trim() && !reservedTitle && clean.length >= 2 && about.length <= ABOUT_MAX;
   const create = async () => {
+    if (!ok) return;
     const iid = makeId(title);
     onClose();
     const roll = g.members.map((m) => m.addr);
@@ -76,6 +95,7 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
       actions={<><button onClick={onClose}>Cancel</button><button class="primary" disabled={!ok} onClick={create}>Open vote</button></>}>
       <div class="stack">
         <label class="field">Question<input autoFocus value={title} placeholder="e.g. Which venue for the spring meetup?" onInput={(e) => setTitle((e.target as HTMLInputElement).value)} /></label>
+        {reservedTitle && <p class="warn small">This title is reserved for a charter proposal, not an ordinary vote.</p>}
         <label class="field">Description <span class="muted small">(optional)</span>
           <span class="hint">Background, links, what people need to know. **bold**, *italic*, lists and https links work. It's stored on chain with the vote, in plain text anyone can read, and it can't be edited once the vote is open.</span>
           <textarea rows={5} value={about} onInput={(e) => setAbout((e.target as HTMLTextAreaElement).value)} />
@@ -108,18 +128,178 @@ export function NewIssueModal({ g, onClose }: { g: Group; onClose: () => void })
 
 export function IssueScreen({ gid, iid }: { gid: string; iid: string }) {
   const G = gov.value!;
+  // Do not retain the previous route's generic action panel while identifying this record.
+  const key = JSON.stringify([G.c.node, G.c.chain, G.c.group, G.c.issue, gid, iid]);
+  return <IssueRoute key={key} G={G} gid={gid} iid={iid} />;
+}
+
+function IssueRoute({ G, gid, iid }: { G: Gov; gid: string; iid: string }) {
   const a = useAsync(async () => {
-    const [i, g, out, about, wiki] = await Promise.all([G.issue(iid), G.group(gid), G.outcome(gid, iid), G.issue(aboutIssueId(iid)).catch(() => null), G.issue(wikiIssueId(iid)).catch(() => null)]);
-    if (g) learnFrom([g], { community: G.c, addr: myAddr.value ?? "" });
-    // Only the opener's description counts: anyone could open an issue under that id.
-    return { i, g, out, about: about && i && about.by === i.by ? about.title : "", wiki: i ? readWikiAttachment(i, wiki) : null };
+    const view = await loadIssueScreen(G, gid, iid);
+    if (view.kind === "ordinary") learnFrom([view.g], { community: G.c, addr: myAddr.value ?? "" });
+    if (view.kind !== "ordinary") return view;
+    const side = await G.issue(wikiIssueId(iid)).catch(() => null);
+    return { ...view, wiki: readWikiAttachment(view.i, side) };
   }, [G.c.issue, gid, iid]);
   return (
     <Loading a={a}>{() => {
-      const { i, g, out, about, wiki } = a.data!;
-      if (!i || !g) return <div class="empty">This vote doesn't exist. <a href="#/groups">Back to groups</a></div>;
-      return <IssueView i={i} g={g} out={out} about={about} wiki={wiki} />;
+      const view = a.data!;
+      if (view.kind === "charter") return <CharterIssueView key={view.i.title} i={view.i} version={view.version} G={G} gid={gid} />;
+      if (view.kind === "missing") return <div class="empty">This vote doesn't exist. <a href="#/groups">Back to groups</a></div>;
+      return <IssueView i={view.i} g={view.g} out={view.out} about={view.about} wiki={view.wiki} />;
     }}</Loading>
+  );
+}
+
+function CharterIssueView({ G, gid, i, version }: { G: Gov; gid: string; i: Issue; version: "v2" | "unsupported" }) {
+  return (
+    <section class="card">
+      <div class="row between">
+        <h1 style={{ margin: 0 }}>Charter proposal</h1>
+        <span class="badge warn">Pending verification</span>
+      </div>
+      <dl>
+        <dt>Proposal</dt><dd><code>{i.id}</code></dd>
+        <dt>Observed Issue/4 phase</dt><dd>{STATUS[i.status]?.[0] ?? "Unavailable"}</dd>
+      </dl>
+      {version === "v2" ? <PinnedCharterDiagnostic G={G} gid={gid} i={i} />
+        : <p>This charter reference version cannot be verified on this page.</p>}
+      <p class="muted">This view is read-only. It does not run the ordinary vote tally, change the roll, accept ballots or record a result.</p>
+      <a href="#/groups">Back to groups</a>
+    </section>
+  );
+}
+
+type PinnedCharterAudit = Awaited<ReturnType<typeof readRhoGovCharterAuditAt>>;
+const CHARTER_V2_TITLE = "qos/charter-ref/2:";
+const PIN_HASH = /^[a-f0-9]{64}$/;
+const DIAGNOSTIC_TEXT = {
+  majority: "The approval weight meets this rule at the selected block.",
+  "no-majority": "The approval weight does not meet this rule at the selected block.",
+  "no-quorum": "Turnout does not meet the signed quorum at the selected block.",
+  indeterminate: "The selected observation does not resolve this rule.",
+} as const;
+
+function charterArchiveLocator(i: Issue, gid: string): { charterHash: string; locator: string } {
+  const charterHash = /^success-charter-([a-f0-9]{64})$/.exec(i.id)?.[1];
+  if (!charterHash || i.gid !== gid || !i.title.startsWith(CHARTER_V2_TITLE) || i.title.length > 4096) {
+    throw new Error("Proposal or group does not match the selected charter.");
+  }
+  let reference: { hash?: unknown; locator?: unknown } | null;
+  try {
+    reference = JSON.parse(decodeURIComponent(i.title.slice(CHARTER_V2_TITLE.length)));
+  } catch {
+    throw new Error("The charter reference is unreadable.");
+  }
+  if (!reference || reference.hash !== charterHash || typeof reference.locator !== "string" ||
+      !/^urn:sha256:[a-f0-9]{64}$/.test(reference.locator)) {
+    throw new Error("The charter reference does not specify the exact signed archive.");
+  }
+  return { charterHash, locator: reference.locator };
+}
+
+function PinnedCharterDiagnostic({ G, gid, i }: { G: Gov; gid: string; i: Issue }) {
+  // Only the already selected community can supply genesis and contract URIs.
+  const { node, chain, group, issue } = G.c;
+  const genesisHash = chain?.toLowerCase() ?? "";
+  const pinnedTestnet = node.replace(/\/+$/, "") === TESTNET_RELEASE.endpoint &&
+    genesisHash === TESTNET_RELEASE.genesisBlockHash;
+  const [networkId, setNetworkId] = useState(pinnedTestnet ? TESTNET_RELEASE.networkId : "");
+  const [shardId, setShardId] = useState(pinnedTestnet ? TESTNET_RELEASE.shardId : "");
+  const [blockHash, setBlockHash] = useState("");
+  const [archiveSource, setArchiveSource] = useState<CharterArchiveInput["kind"]>("browser");
+  const [pastedArchive, setPastedArchive] = useState("");
+  const [archiveFile, setArchiveFile] = useState<File | null>(null);
+  const [running, setRunning] = useState(false);
+  const [checked, setChecked] = useState<PinnedCharterAudit | null>(null);
+  const [notice, setNotice] = useState("");
+  const chainPinned = PIN_HASH.test(genesisHash);
+  const ready = chainPinned && !!networkId.trim() && !!shardId.trim() &&
+    PIN_HASH.test(blockHash.trim().toLowerCase()) &&
+    (archiveSource === "browser" || (archiveSource === "paste" ? !!pastedArchive : !!archiveFile));
+
+  async function checkSelectedBlock() {
+    if (running || !ready) return;
+    setChecked(null);
+    setNotice("");
+    const source: CharterArchiveInput | null = archiveSource === "browser" ? { kind: "browser" } :
+      archiveSource === "paste" ? { kind: "paste", text: pastedArchive } :
+      archiveFile ? { kind: "file", file: archiveFile } : null;
+    if (!source) return;
+    setRunning(true);
+    try {
+      let reference: ReturnType<typeof charterArchiveLocator>;
+      let artifact: unknown;
+      try {
+        reference = charterArchiveLocator(i, gid);
+        artifact = await readSelectedCharterArchive(reference.locator, source);
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : "The signed archive could not be read.");
+        return;
+      }
+      try {
+        setChecked(await readRhoGovCharterAuditAt({
+          nodeUrl: node, networkId: networkId.trim(), shardId: shardId.trim(), genesisHash,
+          blockHash: blockHash.trim().toLowerCase(), groupUri: group, issueUri: issue,
+          groupId: gid, charterHash: reference.charterHash,
+        }, artifact));
+      } catch {
+        setNotice("The selected chain, block or signed evidence could not be verified. No diagnostic or result was recorded.");
+      }
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  const finding = checked?.diagnostic?.finding;
+  const rule = checked && "rule" in checked ? checked.rule : undefined;
+  const reason = checked && "reason" in checked && typeof checked.reason === "string" ? checked.reason : "";
+  return (
+    <div class="stack">
+      <h2>Check a pinned block</h2>
+      <p class="muted">Uses the exact signed V2 archive and the selected community only. This check cannot verify the room’s wallet-to-anchor binding, historical opening membership, close-time weights or finality.</p>
+      {!chainPinned ? <p class="warn">The selected community has no saved genesis pin. Verification remains pending.</p> : (
+        <form class="stack" onSubmit={(e) => { e.preventDefault(); void checkSelectedBlock(); }}>
+          <label class="field">Signed archive
+            <select value={archiveSource} disabled={running} onChange={(e) => {
+              const kind = e.currentTarget.value;
+              if (kind !== "browser" && kind !== "paste" && kind !== "file") return;
+              setArchiveSource(kind); setPastedArchive(""); setArchiveFile(null); setChecked(null); setNotice("");
+            }}>
+              <option value="browser">Existing browser archive</option>
+              <option value="paste">Paste canonical JSON</option>
+              <option value="file">Open local JSON file</option>
+            </select>
+          </label>
+          {archiveSource === "paste" && <label class="field">Exact canonical archive JSON
+            <textarea rows={5} value={pastedArchive} spellcheck={false} disabled={running}
+              onInput={(e) => { setPastedArchive(e.currentTarget.value); setChecked(null); setNotice(""); }} />
+          </label>}
+          {archiveSource === "file" && <label class="field">Exact signed JSON archive (up to 5 MiB)
+            <input type="file" accept=".json,application/json,text/plain" disabled={running}
+              onChange={(e) => { setArchiveFile(e.currentTarget.files?.[0] ?? null); setChecked(null); setNotice(""); }} />
+          </label>}
+          {archiveSource !== "browser" && <p class="muted">The input stays in this tab; it is not uploaded or stored.</p>}
+          <label class="field">Network ID<input value={networkId} disabled={running} onInput={(e) => { setNetworkId(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
+          <label class="field">Shard ID<input value={shardId} disabled={running} onInput={(e) => { setShardId(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
+          <label class="field">Selected block hash<input value={blockHash} disabled={running} spellcheck={false} onInput={(e) => { setBlockHash(e.currentTarget.value); setChecked(null); setNotice(""); }} /></label>
+          <button type="submit" disabled={!ready || running}>{running ? "Checking…" : "Check signed policy"}</button>
+        </form>
+      )}
+      <div aria-live="polite">
+        {notice && <p class="warn">{notice}</p>}
+        {checked && <>
+          <p>{checked.ruleVerified
+            ? "Archived wallet signatures match the Group/4 roles observed at this block."
+            : "The signed rule could not be authenticated against the selected observation."}</p>
+          {rule && <p>Signed rule: <code>{rule.id}</code>{rule.settings.quorum &&
+            ` (quorum ${rule.settings.quorum.numerator}/${rule.settings.quorum.denominator})`}.</p>}
+          {finding && <p><b>Read-only diagnostic:</b> {DIAGNOSTIC_TEXT[finding]}</p>}
+          {reason && <p class="muted">{reason}</p>}
+          <p class="muted">This is a check of the selected block’s state, not a charter decision.</p>
+        </>}
+      </div>
+    </div>
   );
 }
 

@@ -63,6 +63,13 @@ export function decode(node: unknown): RhoValue {
   }
 }
 
+/** Node-reported post-state observation, not contract identity or finality evidence. */
+export interface PinnedExplore {
+  readonly observedBlockHash: string;
+  readonly readAt: "pinned-block-post-state";
+  readonly values: readonly RhoValue[];
+}
+
 export interface NodeStatus {
   version?: { api?: string; node?: string };
   networkId?: string;
@@ -324,6 +331,34 @@ export class RNode {
         await new Promise<void>(resolve => setTimeout(resolve, backoff[attempt] + Math.floor(Math.random() * 201)));
       }
     }
+  }
+
+  /** Unsigned POST against one explicitly selected post-state; never use the tip fallback. */
+  async explorePinnedAt(term: string, blockHash: string): Promise<PinnedExplore> {
+    if (typeof blockHash !== "string" || !/^[0-9a-f]{64}$/.test(blockHash)) {
+      throw new NodeError("Invalid pinned explore block hash");
+    }
+    const raw = await this.request("/api/explore-deploy-by-block-hash", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ term, blockHash, usePreStateHash: false }),
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new NodeError("Invalid pinned explore response");
+    }
+    const { block, expr } = raw as { block?: unknown; expr?: unknown };
+    if (!block || typeof block !== "object" || Array.isArray(block) ||
+        (block as { blockHash?: unknown }).blockHash !== blockHash) {
+      throw new NodeError("Pinned explore response block mismatch or unavailable");
+    }
+    if (!Array.isArray(expr)) throw new NodeError("Missing pinned explore expressions");
+    return Object.freeze({
+      observedBlockHash: blockHash,
+      readAt: "pinned-block-post-state",
+      values: Object.freeze(expr.map(decode)),
+    });
   }
 
   /** Sign and submit. Returns the deploy's signature, which is how it is found again. */
