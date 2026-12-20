@@ -77,6 +77,7 @@ src/chain/  node.ts (rnode HTTP: status/explore/deploy/outcome/balance/faucet, R
             council.ts (multi-stakeholder conventions, median power, combination, approvals)
             people.ts (resolvePerson: name or address → person)
             profile.ts (master-dictionary names; NoDirectory fallback)
+            decisions.ts (decision records on the Playground: pin, publish, read; docs/decision-records.md)
             rgov-core.js (vendored)
 src/ui/     kit.tsx (routing, useAsync, act(), toasts/cards, Addr, Copy, PersonField, Modal)
             setup.tsx (welcome: network → identity → community; Balance + faucet)
