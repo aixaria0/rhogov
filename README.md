@@ -1,6 +1,6 @@
 # rhogov
 
-**[User guide →](docs/user-guide.md)** · **[Open the app →](https://rhovision-org.github.io/rhogov/)**
+**[User guide →](docs/user-guide.md)** · **[Open the app →](https://rhovision-org.github.io/rhogov/)** · **[Decision records →](docs/decision-records.md)**
 
 **Decide things together on Rholo.** An intuitive governance app for the
 [rholo](https://github.com/rhovision-org/rholo) node: groups, liquid
