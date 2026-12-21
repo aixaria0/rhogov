@@ -77,7 +77,7 @@ jobs:
   playground:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions: { contents: write, actions: write }
     steps:
       - uses: actions/checkout@v4
@@ -85,11 +85,13 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - name: Check, and install once if the Playground was reset
+        shell: bash # -eo pipefail, so a failed ensure is not hidden by tee
         run: npx tsx scripts/playground-decisions.ts ensure | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Commit the new pin and redeploy Pages
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           set -euo pipefail
+          test -f public/playground-decisions.json || { echo "no pin written"; exit 1; }
           if git diff --quiet -- public/playground-decisions.json && git ls-files --error-unmatch public/playground-decisions.json >/dev/null 2>&1; then
             echo "pin unchanged"; exit 0
           fi
