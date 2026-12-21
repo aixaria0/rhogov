@@ -50,17 +50,30 @@ async function check(): Promise<number> {
 }
 
 async function fund(key: string) {
-  const node = new RNode(endpoint);
+  // Settlement checks compare against the chain's genesis, so the node must know it.
+  const genesis = (await new RNode(endpoint).genesis())?.toLowerCase() ?? undefined;
+  const node = new RNode(endpoint, genesis);
   const addr = revAddressOf(key);
   const have = await node.balance(addr).catch(() => null);
   if (have && have > 0) { log(`${addr} already holds ${have} dust`); return; }
-  log(`faucet → ${addr}: ${(await node.faucet(addr)).slice(0, 160)}`);
-  for (let i = 0; i < 60; i++) {
-    const b = await node.balance(addr).catch(() => null);
+  const reply = await node.faucet(addr);
+  log(`faucet → ${addr}: ${reply}`);
+  let drip = "";
+  try { drip = String(JSON.parse(reply)?.deployId ?? ""); } catch { /* not JSON: no id to follow */ }
+  // Follow the drip's own deploy as well as the balance: a failed drip is reported, not waited out.
+  for (let i = 0; i < 80; i++) {
+    let state = "unknown";
+    if (/^[a-f0-9]{16,200}$/.test(drip)) {
+      try { state = await node.deployStatus(drip); } catch (e) { state = `status read failed: ${(e as Error).message}`; }
+      if (state === "failed") throw new Error(`faucet drip ${drip} finalized with an error`);
+    }
+    let b: number | null = null, berr = "";
+    try { b = await node.balance(addr); } catch (e) { berr = (e as Error).message; }
     if (b && b > 0) { log(`funded: ${b} dust`); return; }
-    await new Promise((r) => setTimeout(r, 5000));
+    if (i % 6 === 0) log(`waiting for funds: drip ${state}, balance ${b ?? `unknown ${berr}`}`);
+    await new Promise((r) => setTimeout(r, 7500));
   }
-  throw new Error("faucet funds did not arrive within 5 minutes");
+  throw new Error("faucet funds did not arrive within 10 minutes");
 }
 
 async function ensure(): Promise<number> {
