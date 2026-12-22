@@ -144,6 +144,10 @@ design:
   *Deliberate* (pros and cons per option, with endorsements, ConsiderIt-style) →
   *Decide* (approval vote) → *Record & follow up* (outcome, rationale, action items, and the
   dissent against the outcome).
+- **One facilitator, and dissent on the record.** In the EIES experiments, groups with one leader
+  reached consensus and groups with two split. A tool that nudged members to agree got perfect
+  consensus and worse decisions than their best member's
+  ([the account](https://github.com/rhovision-org/quantum-os/blob/main/EIES_Legacy.md#the-computer-leader-and-the-compromise-tool)).
 - **Stakeholder-weighted tally.** Within each group, the node weighs that group's members'
   ballots with that group's trust and delegation and names the group's choice
   (`rho:gov:*`). Across groups, the score is Σ voting power × the group's weighted approval

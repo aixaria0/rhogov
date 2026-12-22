@@ -409,6 +409,11 @@ The person who creates a council is its **facilitator**. They start out as a
 member of every stakeholder group, so they should **leave the ones they don't
 belong to** (Stakeholder groups tab).
 
+Agree on who the facilitator is before you start, and keep it to one person. In
+the EIES research on online groups, groups with one leader reached consensus and
+groups with two split. Agreement isn't the goal by itself, so write objections
+down as pros and cons, and record the dissent with the outcome.
+
 ### Loading a template
 
 A **template** sets up a whole structure of councils at once. Open **Councils**
