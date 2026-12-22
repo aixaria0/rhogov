@@ -42,13 +42,13 @@ const save = (k: string, v: unknown) => { setItem(k, JSON.stringify(v)); };
 export const R_WALLET = "https://rhowallet.org";
 
 export const NETWORKS = [
-  { id: "playground", label: "Rholang playground", url: "https://playground.rhobot.net", note: "A public rholo dev chain — the default. Free test REV from its faucet." },
-  { id: "testnet", label: "Rholo testnet", url: "https://testnet.rhobot.net", note: "The public multi-validator rholo testnet. Free test REV from its faucet — the same one r-wallet uses." },
+  { id: "testnet", label: "Rholo testnet", url: "https://testnet.rhobot.net", note: "The public multi-validator rholo testnet — the default. Free test REV from its faucet, the same one r-wallet uses." },
+  { id: "playground", label: "Rholang playground", url: "https://playground.rhobot.net", note: "A public rholo dev chain. Free test REV from its faucet." },
   { id: "local", label: "Local dev node", url: "http://127.0.0.1:40403", note: "A node on this computer (quantum-os scripts/localnet/run-node.sh, or rnode run -s)." },
 ];
 
 // --- chains ------------------------------------------------------------------
-// One browser can use several chains: the playground, the testnet, a local node.
+// One browser can use several chains: the testnet, the playground, a local node.
 // And a chain can be replaced at the same URL, by a new genesis. So what this
 // browser keeps is kept per chain, a chain being a node URL plus the hash of
 // its genesis block (#89). A reset never overwrites the earlier chain's state:

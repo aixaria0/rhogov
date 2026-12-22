@@ -12,8 +12,9 @@ rholo's `rho:gov:*` natives.
 
 - **Live:** https://rhovision-org.github.io/rhogov/. Every push to `main` deploys it
   through `.github/workflows/pages.yml`.
-- **Default network:** the Rholang playground, https://playground.rhobot.net. It's a
-  dev-mode node with a faucet and **no name directory**.
+- **Default network:** the Rholo testnet, https://testnet.rhobot.net (first in `NETWORKS`,
+  `src/state.ts`). The Rholang playground, https://playground.rhobot.net, is the other
+  public choice: a dev-mode node with a faucet and **no name directory**.
 - **Backlog:** the repo's GitHub issues, labelled `inbox`, `names`, `upstream`, `testing`
   and `enhancement`.
 - **User docs:** [`docs/user-guide.md`](docs/user-guide.md) and [`README.md`](README.md).

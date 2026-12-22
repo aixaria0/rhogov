@@ -8,7 +8,7 @@ import { APP, NODE, open, person, settle } from "./helpers";
 test("a newcomer goes from nothing to a decision", async ({ browser }) => {
   const me = await person(browser, "Newcomer");
   await me.goto(APP);
-  // The default network is the playground; pick NODE explicitly so the spec runs anywhere.
+  // The default network is the testnet; pick NODE explicitly so the spec runs anywhere.
   await me.getByRole("radio", { name: /Another node/ }).check();
   await me.getByPlaceholder("https://your-node:40403").fill(NODE);
   await me.getByRole("button", { name: "Use" }).click();

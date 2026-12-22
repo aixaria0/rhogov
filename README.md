@@ -199,12 +199,12 @@ above, not a new claim about what that mechanism does:
 
 ## Networks
 
-rhogov opens on the **Rholang playground** (`https://playground.rhobot.net`), a public
-rholo dev chain with a faucet. A newcomer creates a key, presses **Get test REV**,
-and can start a community straight away; the newcomer test does exactly that in about
-30 seconds. The public **testnet** (`https://testnet.rhobot.net`) has the same faucet (it's the one
-[r-wallet](https://rhowallet.org) uses), and a **local node** or any other rnode URL can be
-chosen instead.
+rhogov opens on the public **Rholo testnet** (`https://testnet.rhobot.net`), a multi-validator
+network. A newcomer creates a key, gets test REV from its faucet (the one
+[r-wallet](https://rhowallet.org) uses), and can then start a community. The **Rholang
+playground** (`https://playground.rhobot.net`), a public rholo dev chain with a faucet, a
+**local node** or any other rnode URL can be chosen instead. A browser that already chose a
+network, or has a community open, stays where it is.
 
 The playground's genesis predates the master dictionary, so display names can't be
 published there. rhogov detects that and keeps a **name list per community** instead:

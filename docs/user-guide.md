@@ -36,9 +36,9 @@ Open [rhogov](https://rhovision-org.github.io/rhogov). The first screen walks yo
 ![The welcome screen](images/welcome.png)
 
 **Step 1: choose a network.** A network is the blockchain your community uses.
-The **Rholang playground** is selected for you. It's free, it hands out test
-money, and it's the right place to start. The **Rholo testnet** works the same
-way and is the shared public test network. Pick another node only if your
+The **Rholo testnet** is selected for you. It's the shared public test network,
+it's free, and it runs on test money. The **Rholang playground** works the same
+way on a separate development chain. Pick another network only if your
 community told you to.
 
 **Step 2: your identity.** Type the name you'd like others to see, then press
