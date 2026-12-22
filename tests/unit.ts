@@ -7,7 +7,7 @@ import { Gov, type Group, type GroupsRead, type InboxMessage, membershipStatus, 
 import {
   active, addCommunity, addressBook, archived, archiveForTransfer, chainIdOf, chainReset, displayName, earlier, fromEarlierChain,
   importArchive, knownGenesis, learnGroups, learnListed, learnNames, liveGenesis, memberships, membershipKey, membershipOf, myAddr,
-  nameNotes, ownKeyHere, readMembershipCache, setActive, setDisplayName, setKey, setSetupNode, UNKNOWN_CHAIN, usable,
+  nameNotes, ownKeyHere, readMembershipCache, setActive, setDisplayName, setKey, setSetupNode, setupNode, UNKNOWN_CHAIN, usable,
   type MembershipEntry,
 } from "../src/state";
 import { inviteRows } from "../src/ui/invitations";
@@ -109,6 +109,7 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // A failed read has three different meanings, and the card must not turn a
 // temporary refusal into a lost community (rhogov#122). The first case is the
 // playground's verbatim 503 body.
+ok("a new browser starts on the testnet", setupNode.value === testnetRelease.endpoint, setupNode.value);
 ok("a throttled node is busy, not a missing contract", chainFailure("resource state throttled: headroom below the throttle floor (528 MiB available); new deploy and explore work is refused while the node is throttled") === "busy");
 ok("a critical node is busy", chainFailure("resource state critical: headroom below the critical floor (210 MiB available)") === "busy");
 ok("an unavailable node is busy", chainFailure("resource state unavailable: resource facts are unreadable") === "busy");
