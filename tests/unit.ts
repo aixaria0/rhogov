@@ -48,6 +48,7 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
   const savedFetch = globalThis.fetch;
   const posts: Record<string, unknown>[] = [];
+  let servedNetworkId = testnetRelease.networkId;
   let observed: string | undefined = testnetRelease.genesisBlockHash;
   let blockZero = testnetRelease.genesisBlockHash;
   let build: string | undefined;
@@ -58,7 +59,7 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
       const path = new URL(String(input)).pathname;
       switch (path) {
         case "/api/status": return Response.json({
-          shardId: testnetRelease.shardId, networkId: testnetRelease.networkId, latestBlockNumber: 5,
+          shardId: testnetRelease.shardId, networkId: servedNetworkId, latestBlockNumber: 5,
           version: { node: build },
         });
         case "/api/v1/shards": return Response.json({ primaryShard: testnetRelease.shardId,
@@ -102,6 +103,25 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     rejected = false;
     try { await local.submit("Nil", key, undefined, beforeSend); } catch (e) { rejected = /predates genesis-bound/.test(String(e)); }
     ok("the same build at a different endpoint cannot use legacy signing", rejected && signed === 0 && posts.length === 3);
+
+    // The Dec 24 reset kept the endpoint and shard but retired this chain (Rholo #783).
+    const retiredNetwork = "testnet-c21611d1de2d748";
+    const retiredGenesis = "c21611d1de2d748727489cca89fdaed7e9187f0235e7e10f41bff6ec6b7acdd3";
+    const refusedBeforeWrite = async (candidate: RNode): Promise<boolean> => {
+      const nPosts = posts.length, nSigned = signed;
+      try { await candidate.submit("Nil", key, undefined, beforeSend); }
+      catch (e) { return /different chain/.test(String(e)) && signed === nSigned && posts.length === nPosts; }
+      return false;
+    };
+    build = undefined;
+    servedNetworkId = retiredNetwork;
+    observed = retiredGenesis;
+    ok("the retired Testnet at the public URL is refused before signing or POST", await refusedBeforeWrite(node));
+
+    servedNetworkId = testnetRelease.networkId;
+    observed = testnetRelease.genesisBlockHash;
+    ok("a stale selected Testnet genesis blocks writes on the new chain",
+      await refusedBeforeWrite(new RNode(testnetRelease.endpoint, retiredGenesis)));
   } finally { globalThis.fetch = savedFetch; }
 }
 
